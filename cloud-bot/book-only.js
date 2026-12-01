@@ -7173,10 +7173,10 @@ JSON Schema:
                         `  👉 _"keep scanning for physics at 10 AM"_\n` +
                         `  👉 _"can I bunk calculus?"_ / _"how many classes can I miss?"_\n` +
                         `  👉 _"am I in danger of getting detained?"_ (Smart AI attendance analysis)\n` +
-                        `  👉 _"what's my schedule today?"_\n` +
+                        `  👉 _"what's my schedule today?"_ / _"what is the next class?"_\n` +
                         `  👉 _"cancel my maths slot"_\n` +
                         `• 📸 *Send Screenshots*: Upload portal schedules, errors, or timetable pictures for instant AI analysis & auto-booking!\n\n` +
-                        `*Standard Booking Commands:*\n` +
+                        `*📅 Slot Booking Commands:*\n` +
                         `\`!scan <keyword>\` — Continuously scan every 30s until a slot opens\n` +
                         `\`!book <keyword>\` — Book immediately\n` +
                         `\`!book <keyword> @ 10:00 AM\` — Target specific time\n` +
@@ -7184,56 +7184,59 @@ JSON Schema:
                         `\`!book <keyword> ~ 05/22/2026\` — Target specific date\n` +
                         `\`!book <keyword> # 06:00 PM\` — Start scanning at 6 PM IST\n` +
                         `\`!unbook <keyword>\` — Cancel a booked slot\n\n` +
-                        `*Timetable & Attendance Commands:*\n` +
+                        `*📚 Timetable, Attendance & Portal:*\n` +
                         `\`!next\` or \`!nextclass\` — View only the immediate next class or ongoing event\n` +
                         `\`!timetable\` or \`!tt\` — Today's schedule & activate class reminders\n` +
-                        `\`!timetable [day/date]\` or \`!tt [day/date]\` — View schedule for any day (e.g. \`!tt mon\`, \`!tt tomorrow\`, \`!tt 02/11\`)\n` +
-                        `\`!attendance\` or \`!att\` — View attendance percentages\n` +
+                        `\`!tt [day/date]\` — View schedule for any day (e.g. \`!tt mon\`, \`!tt tomorrow\`, \`!tt 02/11\`)\n` +
+                        `\`!attendance\` or \`!att\` — View live attendance percentages\n` +
                         `\`!bunk [subject]\` — Calculate bunk margin for 80% criteria\n` +
-                        `\`!otp <keyword> [in/out]\` — Manually trigger OTP scan\n` +
-                        `\`!workflow\` or \`!requests\` — Check workflow/leave approval status\n\n` +
+                        `\`!impact <from> to <to>\` — Calculate attendance impact of leave/OD\n` +
+                        `\`!leave\` / \`!od\` — Draft leave or OD application\n` +
+                        `\`!workflow\` or \`!requests\` — Check workflow/leave approval status\n` +
+                        `\`!circulars\` — View recent portal circulars/notices\n` +
+                        `\`!rewards\` — Check Saveetha reward points/coins\n\n` +
+                        `*📞 Class Call Reminders:*\n` +
                         `\`!callremind [class/time]\` — Call 30 min before class, repeating every 5 min until stopped\n` +
                         `\`!stopcall\` — Silence & stop class phone calls\n` +
                         `\`!callreminders\` — View active class call reminder\n\n` +
-                        `*System Commands:*\n` +
+                        `*⚙️ Account & System Commands:*\n` +
                         `\`!status\` — Check if bot is alive\n` +
                         `\`!login\` — Refresh & verify your portal login\n` +
+                        `\`!setpass <new_password>\` — Update your portal password\n` +
                         `\`!fix\` — 🔧 Auto-repair & rebuild your session\n` +
-                        `\`!report [issue]\` — 🚨 Report a bug with screenshot to admin\n` +
-                        `\`!progress\` — View active background tasks\n` +
+                        `\`!report [issue]\` — 🚨 Report a bug with screenshot to super admin\n` +
+                        `\`!progress\` — View your active background tasks\n` +
                         `\`!stop <keyword>\` — Stop your specific task\n` +
                         `\`!stop all\` — Stop all your tasks\n`;
 
                     if (isSuperAdmin(fromChatId)) {
-                        helpMsg += `\n*👑 Admin Commands:*\n` +
-                            `\`!listusers\` — Show all users\n` +
-                            `\`!fixuser <chatId>\` — 🔧 Remotely auto-repair any user's session\n` +
-                            `\`!allprogress\` — View all active tasks from all users\n` +
-                            `\`!cleartasks\` — Wipe all stuck tasks instantly\n` +
+                        helpMsg += `\n*👑 Super Admin Commands:*\n` +
+                            `\`!listusers\` — Show all registered users & login status\n` +
+                            `\`!adduser <chatId> <roll> <pass> [name]\` — Register a new user\n` +
+                            `\`!removeuser <chatId>\` — Remove a registered user\n` +
+                            `\`!setname <chatId> <name>\` — Update a user's display name\n` +
+                            `\`!fixuser <chatId>\` — 🔧 Remotely auto-repair a user's session\n` +
+                            `\`!allprogress\` — View active tasks across all users\n` +
                             `\`!stopuser <chatId> [keyword]\` — Stop all/specific tasks for a user\n` +
-                            `\`!stopany <keyword>\` — Stop any user's task by keyword\n` +
-                            `\`!block <chatId>\` — Block a user\n` +
-                            `\`!unblock <chatId>\` — Unblock a user\n` +
-                            `\`!broadcast <msg>\` — Message everyone\n`;
-                    }
-                    if (isSuperAdmin(fromChatId)) {
-                        helpMsg += `\n*🛠️ Super Admin Commands:*\n` +
+                            `\`!cleartasks\` — Wipe all stuck tasks instantly\n` +
+                            `\`!block <chatId>\` / \`!unblock <chatId>\` — Block or unblock a user\n` +
+                            `\`!adminnotify <on/off>\` — Toggle booking & scan alerts\n\n` +
+                            `*🏨 Hostel, OTP & Voice Calls (Super Admin):*\n` +
                             `\`!checkotp [class]\` — Instant attendance status check with screenshot\n` +
                             `\`!otp [class] [in/out]\` — Monitor, detect & submit class OTP\n` +
-                            `\`!absent\` — Report absent for hostel attendance (cancels calls & scans)\n` +
-                            `\`!testhostel\` — Test 9:00 PM hostel attendance workflow immediately\n` +
-                            `\`!settwilio <Sid> <Token> <From> [To]\` — Configure Twilio cellular phone calls\n` +
+                            `\`!absent\` / \`!present\` — Mark absent or restore tonight's hostel calls\n` +
+                            `\`!testhostel\` / \`!stophostel\` — Start or stop hostel workflow\n` +
+                            `\`!settwilio <Sid> <Token> <From> [To]\` — Configure Twilio calls\n` +
                             `\`!setphone <phone>\` — Set destination phone (e.g. +91XXXXXXXXXX)\n` +
-                            `\`!twiliostatus\` — Check Twilio configuration status\n` +
-                            `\`!testcall\` — Test phone call reminder immediately\n` +
-                            `\`!setcall @username\` — Set CallMeBot Telegram username for free calls\n` +
-                            `\`!testcallmebot\` — Test CallMeBot Telegram voice call\n` +
-                            `\`!update\` — Check GitHub for new code & hot-reload in 2s (no runner restart)\n` +
-                            `\`!restartbot\` — Hot-reload bot instantly in 2 seconds inside active runner\n` +
+                            `\`!twiliostatus\` / \`!testcall\` — Check Twilio status or test call\n` +
+                            `\`!setcall @username\` / \`!testcallmebot\` — Configure or test CallMeBot\n\n` +
+                            `*🚀 Bot Control (Super Admin):*\n` +
+                            `\`!update\` — Pull latest GitHub commits & hot-reload in 2s\n` +
+                            `\`!restartbot\` — Hot-reload bot instantly inside active runner\n` +
                             `\`!stopbot\` — Permanently stop GitHub Actions bot\n`;
                     }
 
-                    helpMsg += `\n_Tip: Use "all" with !stop to clear the queue._`;
+                    helpMsg += `\n_Tip: Use "all" with !stop to clear your task queue._`;
                     await sendTelegram(helpMsg, fromChatId);
                     continue;
                 }
