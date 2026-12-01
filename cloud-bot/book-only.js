@@ -424,6 +424,34 @@ async function triggerCallMeBotVoiceCall(targetUser, message) {
     return result;
 }
 
+const HOSTEL_CALL_COOLDOWN_MS = 9.5 * 60 * 1000; // Enforce >= ~10 min between hostel calls
+const HOSTEL_CALL_STATE_FILE = path.join(__dirname, 'hostel_call_state.json');
+let lastHostelCallTimestamps = {}; // targetKey -> epoch ms
+try {
+    if (fs.existsSync(HOSTEL_CALL_STATE_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(HOSTEL_CALL_STATE_FILE, 'utf8'));
+        if (parsed && typeof parsed === 'object') lastHostelCallTimestamps = parsed;
+    }
+} catch (_) { }
+
+function saveHostelCallTimestamps() {
+    try {
+        fs.writeFileSync(HOSTEL_CALL_STATE_FILE, JSON.stringify(lastHostelCallTimestamps, null, 2));
+    } catch (_) { }
+}
+
+function getHostelCallTargetKey(chatId = null) {
+    const twilioCfg = getTwilioConfigForUser(chatId);
+    if (twilioCfg.accountSid && twilioCfg.authToken && twilioCfg.fromNumber) {
+        return `twilio:${twilioCfg.toNumber || 'default'}`;
+    }
+    const callUser = getCallMeBotUserForChat(chatId);
+    if (callUser) {
+        return `callmebot:${String(callUser).toLowerCase()}`;
+    }
+    return `chat:${chatId || 'default'}`;
+}
+
 async function triggerHostelCallReminder(message, customTo = null, chatId = null) {
     const twilioCfg = getTwilioConfigForUser(chatId);
     // Prefer Twilio if configured
@@ -5526,7 +5554,7 @@ async function sendDailyTimetable(chatId, session) {
 }
 
 
-function scheduleDailyHostelForAdmin(chatId, session) {
+function scheduleDailyHostelForAdmin(chatId, session, isReschedule = false) {
     if (!isSuperAdmin(chatId)) return; // Strictly for Super Admin only
     if (isHostelAbsentToday(chatId)) {
         console.log(`[Hostel][${chatId}] User marked absent for today. Skipping daily hostel reminder.`);
@@ -5542,13 +5570,16 @@ function scheduleDailyHostelForAdmin(chatId, session) {
     const delayTo10PM = getMsUntilTodayIST(22, 0);
 
     // If currently within 9:00 PM - 10:00 PM IST right now
-    if (delayTo9PM <= 0 && delayTo10PM > 0) {
+    if (!isReschedule && delayTo9PM <= 0 && delayTo10PM > 0) {
         console.log(`[Hostel][${chatId}] Currently within 9:00 PM - 10:00 PM IST window. Starting Hostel Attendance workflow now!`);
         startHostelAttendanceWorkflow(session, { slot: 'HOS - HOSTEL ATTENDANCE' }, chatId);
     }
 
-    // Schedule for next 9:00 PM IST
-    const delay = msUntilIST(21, 0);
+    // Schedule for next 9:00 PM IST (guard against setTimeout firing a few ms early and double-firing)
+    let delay = msUntilIST(21, 0);
+    if (isReschedule && delay < 12 * 60 * 60 * 1000) {
+        delay += 24 * 60 * 60 * 1000;
+    }
     const delayMin = Math.round(delay / 60000);
     console.log(`[Hostel][${chatId}] Daily 9:00 PM hostel reminder for Admin scheduled in ${delayMin} min (${(delayMin / 60).toFixed(1)} hrs)`);
 
@@ -5564,7 +5595,7 @@ function scheduleDailyHostelForAdmin(chatId, session) {
             console.error(`[Hostel][${chatId}] Error in daily hostel workflow:`, err.message);
         }
         // Reschedule for next day
-        scheduleDailyHostelForAdmin(chatId, session);
+        scheduleDailyHostelForAdmin(chatId, session, true);
     }, delay);
 
     activeReminders.set(hostelKey, timer);
@@ -5672,6 +5703,15 @@ async function startHostelAttendanceWorkflow(session, slot, chatId) {
     if (state.active) {
         console.log('[Hostel] Workflow already active, skipping duplicate trigger.');
         return;
+    }
+
+    // Prevent multiple admin sessions that share the same phone/CallMeBot target from running parallel workflows
+    const targetKey = getHostelCallTargetKey(cid);
+    for (const [otherCid, otherState] of hostelAttendanceStates.entries()) {
+        if (otherCid !== cid && otherState.active && getHostelCallTargetKey(otherCid) === targetKey) {
+            console.log(`[Hostel][${cid}] Workflow already active for ${otherCid} on same call target (${targetKey}). Skipping duplicate.`);
+            return;
+        }
     }
 
     state.active = true;
@@ -5859,6 +5899,15 @@ async function startHostelAttendanceWorkflow(session, slot, chatId) {
             return;
         }
 
+        const callTargetKey = getHostelCallTargetKey(chatId);
+        const lastCalled = lastHostelCallTimestamps[callTargetKey] || 0;
+        const elapsedSinceLastCall = Date.now() - lastCalled;
+        if (elapsedSinceLastCall < HOSTEL_CALL_COOLDOWN_MS) {
+            const waitSec = Math.ceil((HOSTEL_CALL_COOLDOWN_MS - elapsedSinceLastCall) / 1000);
+            console.log(`[Hostel Call #${callNumber}] Cooldown active for ${callTargetKey} (${waitSec}s remaining until 10-min mark). Skipping duplicate call at ${timeStr}.`);
+            return;
+        }
+
         console.log(`[Hostel Call #${callNumber}] Performing pre-call scan at ${timeStr}...`);
         try {
             const alreadyApproved = await scanHostelPage();
@@ -5874,6 +5923,15 @@ async function startHostelAttendanceWorkflow(session, slot, chatId) {
             return;
         }
 
+        // Re-check cooldown right before placing the call and reserve the slot immediately to prevent races
+        const nowMs = Date.now();
+        if (nowMs - (lastHostelCallTimestamps[callTargetKey] || 0) < HOSTEL_CALL_COOLDOWN_MS) {
+            console.log(`[Hostel Call #${callNumber}] Another call was just placed for ${callTargetKey}. Skipping duplicate call.`);
+            return;
+        }
+        lastHostelCallTimestamps[callTargetKey] = nowMs;
+        saveHostelCallTimestamps();
+
         console.log(`[Hostel Call #${callNumber}] Attendance not yet approved. Placing phone call reminder at ${timeStr}...`);
         await triggerHostelCallReminder(`Hostel attendance reminder for ${slotName}. Please mark your hostel attendance now.`, null, chatId);
         await sendTelegram(
@@ -5884,24 +5942,28 @@ async function startHostelAttendanceWorkflow(session, slot, chatId) {
         );
     };
 
-    // 3. First Call at 9:00 PM sharp (scans portal first!)
+    // 3. First Call immediately (guarded by 10-min cooldown and pre-call scan!)
     await doCall(1, '9:00 PM');
 
     // 4. Schedule calls every 10 minutes: 9:10, 9:20, 9:30, 9:40, 9:50, 10:00 PM
-    const callTimes = [
-        { mins: 10, label: '9:10 PM', num: 2 },
-        { mins: 20, label: '9:20 PM', num: 3 },
-        { mins: 30, label: '9:30 PM', num: 4 },
-        { mins: 40, label: '9:40 PM', num: 5 },
-        { mins: 50, label: '9:50 PM', num: 6 },
-        { mins: 60, label: '10:00 PM', num: 7 }
+    const inNightWindow = getMsUntilTodayIST(21, 0) <= 0 && getMsUntilTodayIST(22, 0) > 0;
+    const callSchedule = [
+        { hour: 21, min: 10, offsetMins: 10, label: '9:10 PM', num: 2 },
+        { hour: 21, min: 20, offsetMins: 20, label: '9:20 PM', num: 3 },
+        { hour: 21, min: 30, offsetMins: 30, label: '9:30 PM', num: 4 },
+        { hour: 21, min: 40, offsetMins: 40, label: '9:40 PM', num: 5 },
+        { hour: 21, min: 50, offsetMins: 50, label: '9:50 PM', num: 6 },
+        { hour: 22, min: 0, offsetMins: 60, label: '10:00 PM', num: 7 }
     ];
 
-    callTimes.forEach(c => {
-        const timer = setTimeout(() => {
-            doCall(c.num, c.label);
-        }, c.mins * 60 * 1000);
-        state.callTimers.push(timer);
+    callSchedule.forEach(c => {
+        const delayMs = inNightWindow ? getMsUntilTodayIST(c.hour, c.min) : (c.offsetMins * 60 * 1000);
+        if (delayMs > 0) {
+            const timer = setTimeout(() => {
+                doCall(c.num, c.label);
+            }, delayMs);
+            state.callTimers.push(timer);
+        }
     });
 
     // 5. High-frequency 30-second background scanner
@@ -5913,7 +5975,8 @@ async function startHostelAttendanceWorkflow(session, slot, chatId) {
         await scanHostelPage();
     }, 30 * 1000);
 
-    // 6. End of window at 10:00 PM (60 minutes)
+    // 6. End of window at 10:00 PM (or 60 minutes for manual test)
+    const endDelayMs = inNightWindow ? (getMsUntilTodayIST(22, 0) + 5000) : (60 * 60 * 1000 + 5000);
     state.endTimeout = setTimeout(async () => {
         if (!state.active) return;
         stopHostelAttendance('10:00 PM Window Closed', chatId);
@@ -5924,7 +5987,7 @@ async function startHostelAttendanceWorkflow(session, slot, chatId) {
                 chatId
             );
         }
-    }, 60 * 60 * 1000 + 5000);
+    }, Math.max(5000, endDelayMs));
 }
 
 function scheduleSlotReminders(chatId, session, slots) {
