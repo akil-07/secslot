@@ -7220,6 +7220,7 @@ JSON Schema:
                             `\`!stopuser <chatId> [keyword]\` — Stop all/specific tasks for a user\n` +
                             `\`!cleartasks\` — Wipe all stuck tasks instantly\n` +
                             `\`!block <chatId>\` / \`!unblock <chatId>\` — Block or unblock a user\n` +
+                            `\`!broadcast <msg>\` — Send an announcement to all users\n` +
                             `\`!adminnotify <on/off>\` — Toggle booking & scan alerts\n\n` +
                             `*🏨 Hostel, OTP & Voice Calls (Super Admin):*\n` +
                             `\`!checkotp [class]\` — Instant attendance status check with screenshot\n` +
@@ -7489,6 +7490,32 @@ JSON Schema:
                         } else {
                             await sendTelegram(`⚠️ User \`${targetId}\` is not blocked.`, fromChatId);
                         }
+                        continue;
+                    }
+
+                    if (text === '!broadcast' || text.startsWith('!broadcast ')) {
+                        const broadcastText = rawText.replace(/^!broadcast\s*/i, '').trim();
+                        if (!broadcastText) {
+                            await sendTelegram(`⚠️ Usage: \`!broadcast <message>\``, fromChatId);
+                            continue;
+                        }
+                        const targets = Object.keys(ACCOUNTS).filter(id => id !== fromChatId && !blockedUsers.has(id));
+                        if (targets.length === 0) {
+                            await sendTelegram(`ℹ️ No other active users to broadcast to.`, fromChatId);
+                            continue;
+                        }
+                        await sendTelegram(`📢 Broadcasting message to *${targets.length}* user(s)...`, fromChatId);
+                        let sent = 0;
+                        let failed = 0;
+                        for (const targetId of targets) {
+                            try {
+                                await sendTelegram(`📢 *Announcement:*\n\n${broadcastText}`, targetId);
+                                sent++;
+                            } catch (e) {
+                                failed++;
+                            }
+                        }
+                        await sendTelegram(`✅ *Broadcast Complete!*\n• Delivered: *${sent}*\n• Failed: *${failed}*`, fromChatId);
                         continue;
                     }
 
