@@ -112,15 +112,14 @@ function isSessionAlive(session) {
 
 function getAdminChatIds() {
     const ids = new Set();
-    if (ADMIN_CHAT_ID) ids.add(String(ADMIN_CHAT_ID));
-    if (process.env.CHAT_ID) ids.add(String(process.env.CHAT_ID));
-    ids.add('8581009274');
-    ids.add('6374825608');
-    ids.add('8238488776');
     for (const [id, acc] of Object.entries(ACCOUNTS)) {
-        if (acc && (String(acc.user) === '25013635' || String(acc.user) === '25005710')) {
+        if (acc && String(acc.user) === '25013635') {
             ids.add(String(id));
         }
+    }
+    // Fallback only if ACCOUNTS has not loaded yet
+    if (ids.size === 0 && Object.keys(ACCOUNTS).length === 0 && ADMIN_CHAT_ID) {
+        ids.add(String(ADMIN_CHAT_ID));
     }
     return Array.from(ids).filter(Boolean);
 }
@@ -6630,13 +6629,13 @@ async function main() {
                 const fromChatId = String(msg.chat.id);
                 const userConfig = getUserConfig(fromChatId);
 
-                if (!userConfig && fromChatId !== ADMIN_CHAT_ID && !isSuperAdmin(fromChatId)) {
+                if (!userConfig && !isSuperAdmin(fromChatId)) {
                     console.log(`[Bot] Message from unregistered chat: ${fromChatId}`);
                     await sendTelegram(`⚠️ Your Chat ID (\`${fromChatId}\`) is not registered.\nPlease ask the bot admin to add you using:\n\`!adduser ${fromChatId} <roll_no> <password>\``, fromChatId);
                     continue;
                 }
 
-                if (blockedUsers.has(fromChatId) && fromChatId !== ADMIN_CHAT_ID) {
+                if (blockedUsers.has(fromChatId) && !isSuperAdmin(fromChatId)) {
                     console.log(`[Bot] Ignoring message from blocked chat: ${fromChatId}`);
                     continue;
                 }
@@ -7205,7 +7204,7 @@ JSON Schema:
                         `\`!stop <keyword>\` — Stop your specific task\n` +
                         `\`!stop all\` — Stop all your tasks\n`;
 
-                    if (fromChatId === ADMIN_CHAT_ID) {
+                    if (isSuperAdmin(fromChatId)) {
                         helpMsg += `\n*👑 Admin Commands:*\n` +
                             `\`!listusers\` — Show all users\n` +
                             `\`!fixuser <chatId>\` — 🔧 Remotely auto-repair any user's session\n` +
@@ -7446,8 +7445,8 @@ JSON Schema:
                         const targetId = text.substring(7).trim();
                         if (!targetId || !ACCOUNTS[targetId]) {
                             await sendTelegram(`⚠️ Invalid user ID or user not found.`, fromChatId);
-                        } else if (targetId === ADMIN_CHAT_ID) {
-                            await sendTelegram(`⚠️ Cannot block the admin.`, fromChatId);
+                        } else if (isSuperAdmin(targetId)) {
+                            await sendTelegram(`⚠️ Cannot block the super admin.`, fromChatId);
                         } else {
                             blockedUsers.add(targetId);
                             saveBlockedUsers();
@@ -7610,7 +7609,7 @@ JSON Schema:
                         const lookup = parts[1];
                         newPass = parts[2];
                         const isTargetingSelf = (lookup === fromChatId || (ACCOUNTS[fromChatId] && ACCOUNTS[fromChatId].user === lookup));
-                        const isAdmin = (fromChatId === ADMIN_CHAT_ID || fromChatId === '8581009274' || isSuperAdmin(fromChatId));
+                        const isAdmin = isSuperAdmin(fromChatId);
 
                         if (!isTargetingSelf && !isAdmin) {
                             await sendTelegram('⛔ Only admins can change passwords for other users.\nTo update your own password, use: `!setpass <new_password>`', fromChatId);
@@ -7670,7 +7669,7 @@ JSON Schema:
                         const lookup = parts[1];
                         newPass = parts[2];
                         const isTargetingSelf = (lookup === fromChatId || (ACCOUNTS[fromChatId] && ACCOUNTS[fromChatId].user === lookup));
-                        const isAdmin = (fromChatId === ADMIN_CHAT_ID || fromChatId === '8581009274' || isSuperAdmin(fromChatId));
+                        const isAdmin = isSuperAdmin(fromChatId);
 
                         if (!isTargetingSelf && !isAdmin) {
                             await sendTelegram('⛔ Only admins can change passwords for other users.\nTo update your own password, use: `!changepass <new_password>`', fromChatId);
