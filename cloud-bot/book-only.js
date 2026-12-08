@@ -5387,6 +5387,9 @@ async function spawnUserSession(browser, chatId, config) {
             }
         } catch (_) { }
 
+        const isProxySession = Boolean(config && config.isProxy) || String(chatId).startsWith('proxy_');
+        const alertChatId = (config && config.notifyChatId) || chatId;
+
         const session = {
             context: userContext,
             config,
@@ -5395,57 +5398,77 @@ async function spawnUserSession(browser, chatId, config) {
         };
         USER_SESSIONS.set(chatId, session);
 
-        // Start specific scheduler
-        scheduleDailyTimetableForUser(chatId, session);
-        if (isSuperAdmin(chatId)) scheduleDailyHostelForAdmin(chatId, session);
-        (async () => {
-            try {
-                const slots = await fetchTimetable(session.context, session.config);
-                scheduleSlotReminders(chatId, session, slots);
-            } catch (e) { }
-        })();
+        // Start specific scheduler (only for normal registered user sessions, not one-off proxy bookings)
+        if (!isProxySession) {
+            scheduleDailyTimetableForUser(chatId, session);
+            if (isSuperAdmin(chatId)) scheduleDailyHostelForAdmin(chatId, session);
+            (async () => {
+                try {
+                    const slots = await fetchTimetable(session.context, session.config);
+                    scheduleSlotReminders(chatId, session, slots);
+                } catch (e) { }
+            })();
+        }
 
         console.log(`[Bot] Session Ready: ${config.name}`);
         return true;
     } catch (err) {
+        const isProxySession = Boolean(config && config.isProxy) || String(chatId).startsWith('proxy_');
+        const alertChatId = (config && config.notifyChatId) || chatId;
         if (err.code !== 'PASSWORD_CHANGE_REQUIRED' && err.code !== 'INVALID_CREDENTIALS') {
             console.error(`[Bot] Failed to spawn session for ${config.name} (${config.user}):`, err.message);
         }
         if (err.code === 'PASSWORD_CHANGE_REQUIRED' || err.message.includes('mandatory password reset') || err.message.includes('change-password')) {
-            const isFirstNotice = !passwordResetPendingUsers.has(chatId);
-            passwordResetPendingUsers.add(chatId);
-            if (isFirstNotice) {
+            if (isProxySession) {
                 await sendTelegram(
-                    `🔐 *Password Reset Required for ${config.name} (${config.user})*\n\n` +
-                    `Saveetha University has enforced a mandatory password change on your account at \`accounts.saveetha.in\`.\n\n` +
-                    `👉 *How to resolve:*\n` +
-                    `1️⃣ *Option A — Bot changes it & saves to Gist (Fastest):*\n` +
-                    `   Send: \`!changepass <new_password>\`\n` +
-                    `   _(The bot will change it on Saveetha portal, save your new password in Gist, and start your session.)_\n\n` +
-                    `2️⃣ *Option B — You change it on the website:*\n` +
-                    `   Change your password at https://accounts.saveetha.in\n` +
-                    `   ⚠️ *CRITICAL:* Once changed, send \`!setpass <new_password>\` to save it in Gist so the bot can log you in!\n\n` +
-                    `_Note: New password must be at least 8 characters with letters & numbers._`,
-                    chatId
+                    `🔐 *Password Reset Required for Target User ${config.user}*\n\n` +
+                    `Saveetha portal requires a mandatory password change at \`accounts.saveetha.in\` before logging in.`,
+                    alertChatId
                 );
+            } else {
+                const isFirstNotice = !passwordResetPendingUsers.has(chatId);
+                passwordResetPendingUsers.add(chatId);
+                if (isFirstNotice) {
+                    await sendTelegram(
+                        `🔐 *Password Reset Required for ${config.name} (${config.user})*\n\n` +
+                        `Saveetha University has enforced a mandatory password change on your account at \`accounts.saveetha.in\`.\n\n` +
+                        `👉 *How to resolve:*\n` +
+                        `1️⃣ *Option A — Bot changes it & saves to Gist (Fastest):*\n` +
+                        `   Send: \`!changepass <new_password>\`\n` +
+                        `   _(The bot will change it on Saveetha portal, save your new password in Gist, and start your session.)_\n\n` +
+                        `2️⃣ *Option B — You change it on the website:*\n` +
+                        `   Change your password at https://accounts.saveetha.in\n` +
+                        `   ⚠️ *CRITICAL:* Once changed, send \`!setpass <new_password>\` to save it in Gist so the bot can log you in!\n\n` +
+                        `_Note: New password must be at least 8 characters with letters & numbers._`,
+                        alertChatId
+                    );
+                }
             }
         } else if (err.code === 'INVALID_CREDENTIALS' || err.message.includes('Invalid username or password') || err.message.includes('Invalid credentials')) {
-            const isFirstNotice = !invalidCredentialsUsers.has(chatId);
-            invalidCredentialsUsers.add(chatId);
-            if (isFirstNotice) {
+            if (isProxySession) {
                 await sendTelegram(
-                    `⚠️ *Login Failed for ${config.name} (${config.user})*\n\n` +
-                    `Saveetha portal rejected your saved credentials with:\n` +
-                    `\`Invalid username or password\`\n\n` +
-                    `👉 *Did you recently update your password on the college portal?*\n` +
-                    `Please update the bot with your new password by sending:\n` +
-                    `\`!setpass <your_new_password>\`\n\n` +
-                    `The bot will save your new password in Gist and immediately log you in! 🚀`,
-                    chatId
+                    `⚠️ *Login Failed for Target User ${config.user}*\n\n` +
+                    `Saveetha portal rejected the provided username/password (\`Invalid username or password\`). Please double-check the credentials and try again.`,
+                    alertChatId
                 );
+            } else {
+                const isFirstNotice = !invalidCredentialsUsers.has(chatId);
+                invalidCredentialsUsers.add(chatId);
+                if (isFirstNotice) {
+                    await sendTelegram(
+                        `⚠️ *Login Failed for ${config.name} (${config.user})*\n\n` +
+                        `Saveetha portal rejected your saved credentials with:\n` +
+                        `\`Invalid username or password\`\n\n` +
+                        `👉 *Did you recently update your password on the college portal?*\n` +
+                        `Please update the bot with your new password by sending:\n` +
+                        `\`!setpass <your_new_password>\`\n\n` +
+                        `The bot will save your new password in Gist and immediately log you in! 🚀`,
+                        alertChatId
+                    );
+                }
             }
         }
-        recordUserError(chatId, 'spawnUserSession', err.message);
+        recordUserError(alertChatId, 'spawnUserSession', err.message);
         return false;
     }
 }
@@ -7211,6 +7234,9 @@ JSON Schema:
 
                     if (isSuperAdmin(fromChatId)) {
                         helpMsg += `\n*👑 Super Admin Commands:*\n` +
+                            `\`!bookfor <roll> <pass> <slot> [@ time] [$ venue]\` — Book a slot for another user using their credentials\n` +
+                            `\`!scanfor <roll> <pass> <slot> [@ time]\` — Continuously scan & book a slot for another user\n` +
+                            `\`!unbookfor <roll> <pass> <slot> [@ time]\` — Cancel a booked slot for another user\n` +
                             `\`!listusers\` — Show all registered users & login status\n` +
                             `\`!adduser <chatId> <roll> <pass> [name]\` — Register a new user\n` +
                             `\`!removeuser <chatId>\` — Remove a registered user\n` +
@@ -8456,10 +8482,16 @@ JSON Schema:
                     continue;
                 }
 
-                // ── !book / !unbook / !scan ──────────────────────────────
-                const isUnbook = text.toLowerCase().startsWith('!unbook');
-                const isScan = text.toLowerCase().startsWith('!scan');
-                if (!text.toLowerCase().startsWith('!book') && !isUnbook && !isScan) {
+                // ── !book / !unbook / !scan & Super-Admin !bookfor / !scanfor / !unbookfor ──
+                const lowerCmd = text.toLowerCase();
+                const isProxyBook = lowerCmd.startsWith('!bookfor');
+                const isProxyScan = lowerCmd.startsWith('!scanfor');
+                const isProxyUnbook = lowerCmd.startsWith('!unbookfor');
+                const isProxyCmd = isProxyBook || isProxyScan || isProxyUnbook;
+
+                const isUnbook = lowerCmd.startsWith('!unbook') || isProxyUnbook;
+                const isScan = lowerCmd.startsWith('!scan') || isProxyScan;
+                if (!lowerCmd.startsWith('!book') && !isUnbook && !isScan && !isProxyCmd) {
                     if (text.startsWith('!')) {
                         const cmd = rawText.split(/\s+/)[0];
                         await sendTelegram(`⚠️ Unrecognized command: \`${cmd}\`\n\n👉 *Available Commands:*\n• \`!impact <from> to <to>\` — Calculate attendance impact of leave/OD\n• \`!att\` or \`!attendance\` — View live attendance stats\n• \`!bunk [subject]\` — Calculate bunk & cutoff classes\n• \`!tt\` or \`!timetable\` — View timetable\n• \`!book <subject> @ <time>\` — Auto-book slots\n• \`!report <issue>\` — Report a problem to admin`, fromChatId);
@@ -8467,8 +8499,50 @@ JSON Schema:
                     continue;
                 }
 
-                // Parse command
-                let rawParams = text.substring(isUnbook ? 7 : (isScan ? 5 : 5)).trim();
+                let taskUserConfig = userConfig;
+                let taskSessionKey = fromChatId;
+                let rawParams = '';
+
+                if (isProxyCmd) {
+                    if (!isSuperAdmin(fromChatId)) {
+                        await sendTelegram(`⛔ Only Super Admin can use \`!bookfor\`, \`!scanfor\`, or \`!unbookfor\`.`, fromChatId);
+                        continue;
+                    }
+                    // Preserve original password casing from rawText
+                    const withoutCmd = rawText.replace(/^!(bookfor|scanfor|unbookfor)\s*/i, '').trim();
+                    const matchCreds = withoutCmd.match(/^(\S+)\s+(\S+)\s+([\s\S]+)$/);
+                    if (!matchCreds) {
+                        await sendTelegram(
+                            `⚠️ *Usage:*\n` +
+                            `• \`!bookfor <username> <password> <slot> [@ time] [$ venue] [~ date]\`\n` +
+                            `• \`!scanfor <username> <password> <slot> [@ time]\`\n` +
+                            `• \`!unbookfor <username> <password> <slot> [@ time]\`\n\n` +
+                            `*Example:*\n` +
+                            `\`!bookfor 25005710 Pass@123 CAT @ 10:00 AM\``,
+                            fromChatId
+                        );
+                        continue;
+                    }
+                    const targetUser = matchCreds[1].trim();
+                    const targetPass = matchCreds[2].trim();
+                    rawParams = matchCreds[3].trim();
+                    taskSessionKey = `proxy_${targetUser}`;
+                    taskUserConfig = {
+                        user: targetUser,
+                        pass: targetPass,
+                        name: `User ${targetUser}`,
+                        isProxy: true,
+                        notifyChatId: fromChatId
+                    };
+                    await sendTelegram(
+                        `🔐 *Super Admin Proxy ${isUnbook ? 'Unbooking' : (isScan ? 'Scan' : 'Booking')}*\n` +
+                        `👤 *Target Roll:* \`${targetUser}\`\n` +
+                        `⏳ Logging in with provided credentials & processing \`${rawParams}\`...`,
+                        fromChatId
+                    );
+                } else {
+                    rawParams = text.substring(isUnbook ? 7 : (isScan ? 5 : 5)).trim();
+                }
                 let keyword = '';
                 let targetTime = '';
                 let targetVenue = '';
@@ -8503,7 +8577,7 @@ JSON Schema:
                         if (inspected.isTypo && inspected.suggestedTime) {
                             pendingTimeConfirmations.set(fromChatId, {
                                 keyword, targetTime: inspected.suggestedTime, targetVenue, targetDate, startTime,
-                                isScan, isUnbook, fromChatId, userConfig,
+                                isScan, isUnbook, fromChatId, userConfig: taskUserConfig, sessionKey: taskSessionKey,
                                 isTypoConfirmation: true,
                                 originalWrongTime: targetTime,
                                 suggestedTime: inspected.suggestedTime,
@@ -8540,7 +8614,7 @@ JSON Schema:
                         if (inspected.isTypo && inspected.suggestedTime) {
                             pendingTimeConfirmations.set(fromChatId, {
                                 keyword, targetTime, targetVenue, targetDate, startTime: inspected.suggestedTime,
-                                isScan, isUnbook, fromChatId, userConfig,
+                                isScan, isUnbook, fromChatId, userConfig: taskUserConfig, sessionKey: taskSessionKey,
                                 isTypoConfirmation: true,
                                 originalWrongTime: startTime,
                                 suggestedTime: inspected.suggestedTime,
@@ -8578,7 +8652,7 @@ JSON Schema:
                 if (unusual) {
                     pendingTimeConfirmations.set(fromChatId, {
                         keyword, targetTime, targetVenue, targetDate, startTime,
-                        isScan, isUnbook, fromChatId, userConfig,
+                        isScan, isUnbook, fromChatId, userConfig: taskUserConfig, sessionKey: taskSessionKey,
                         unusualTime: unusual.timeStr,
                         isTooEarly: unusual.isTooEarly,
                         isTypoConfirmation: false
@@ -8599,7 +8673,7 @@ JSON Schema:
 
                 await executeBookingTask({
                     keyword, targetTime, targetVenue, targetDate, startTime,
-                    isScan, isUnbook, fromChatId, userConfig
+                    isScan, isUnbook, fromChatId, userConfig: taskUserConfig, sessionKey: taskSessionKey
                 });
             }
         } catch (pollErr) {
@@ -8611,19 +8685,20 @@ JSON Schema:
     }
 
     async function executeBookingTask(params) {
-        const { keyword, targetTime, targetVenue, targetDate, startTime, isScan, isUnbook, fromChatId, userConfig } = params;
+        const { keyword, targetTime, targetVenue, targetDate, startTime, isScan, isUnbook, fromChatId, userConfig, sessionKey } = params;
         const taskId = ++taskIdCounter;
         const task = {
             keyword, targetTime, targetVenue, targetDate, startTime,
             phase: 'Initializing',
             stopRequested: false,
             page: null,
-            isScan, isUnbook, fromChatId, userConfig
+            isScan, isUnbook, fromChatId, userConfig,
+            sessionKey: sessionKey || fromChatId
         };
         activeTasks.set(taskId, task);
         saveTasks();
 
-        console.log(`[Bot] New Task [${taskId}]: ${isUnbook ? '!unbook' : (isScan ? '!scan' : '!book')} "${keyword}"${targetTime ? ` @ ${targetTime}` : ''}${targetDate ? ` ~ ${targetDate}` : ''}${targetVenue ? ` $ ${targetVenue}` : ''}${startTime ? ` # ${startTime}` : ''}`);
+        console.log(`[Bot] New Task [${taskId}]: ${isUnbook ? '!unbook' : (isScan ? '!scan' : '!book')} "${keyword}"${targetTime ? ` @ ${targetTime}` : ''}${targetDate ? ` ~ ${targetDate}` : ''}${targetVenue ? ` $ ${targetVenue}` : ''}${startTime ? ` # ${startTime}` : ''} (session=${task.sessionKey})`);
 
         const taskTypeStr = isScan ? '!scan' : (isUnbook ? '!unbook' : '!book');
         const userName = (ACCOUNTS[fromChatId] && ACCOUNTS[fromChatId].name) ? ACCOUNTS[fromChatId].name : fromChatId;
@@ -8635,6 +8710,7 @@ JSON Schema:
 
     async function startTaskLoop(taskId, task) {
         const { keyword, targetTime, targetVenue, targetDate, startTime, isScan, isUnbook, fromChatId, userConfig } = task;
+        const sessionKey = task.sessionKey || fromChatId;
         let taskPage = null;
         try {
             if (startTime && !task.timerFinished) {
@@ -8659,21 +8735,24 @@ JSON Schema:
                 return;
             }
 
-            // Get user's pre-authenticated session
-            let session = USER_SESSIONS.get(fromChatId);
-            if (!isSessionAlive(session)) {
+            // Get user's pre-authenticated session (or target user's proxy session)
+            let session = USER_SESSIONS.get(sessionKey);
+            const passChanged = session && userConfig && session.config && session.config.pass !== userConfig.pass;
+            if (!isSessionAlive(session) || passChanged) {
                 if (session) {
                     try { await session.context.close().catch(() => { }); } catch (_) { }
-                    USER_SESSIONS.delete(fromChatId);
+                    USER_SESSIONS.delete(sessionKey);
                 }
-                await sendTelegram(`⏳ Your session was not found (bot may have restarted). Attempting to log you in now, please wait...`, fromChatId);
+                if (sessionKey === fromChatId) {
+                    await sendTelegram(`⏳ Your session was not found (bot may have restarted). Attempting to log you in now, please wait...`, fromChatId);
+                }
                 const activeBrowser = await ensureBrowser();
-                const success = await spawnUserSession(activeBrowser, fromChatId, userConfig);
+                const success = await spawnUserSession(activeBrowser, sessionKey, userConfig);
                 if (!success) {
-                    await sendTelegram(`❌ Failed to initialize session. The portal might be down. Please try again later.`, fromChatId);
+                    await sendTelegram(`❌ Failed to initialize session for \`${userConfig?.user || sessionKey}\`. Please check credentials or try again later.`, fromChatId);
                     return;
                 }
-                session = USER_SESSIONS.get(fromChatId);
+                session = USER_SESSIONS.get(sessionKey);
             }
 
             // Use the "Hot Tab" if it's not busy and still open, otherwise open a temporary one
