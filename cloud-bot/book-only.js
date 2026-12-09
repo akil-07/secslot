@@ -3776,7 +3776,7 @@ async function doLogin(page, user, pass) {
     console.log(`[Bot] Logging in as ${user}...`);
 
     let attempts = 0;
-    const maxAttempts = 3;
+    const maxAttempts = 6;
 
     while (attempts < maxAttempts) {
         attempts++;
@@ -3789,12 +3789,34 @@ async function doLogin(page, user, pass) {
 
             // If 503 error hit, recover immediately by redirecting directly to timetable page
             if (await is503(page)) {
-                console.warn(`[Login] 503 detected on entry (attempt ${attempts}/${maxAttempts}). Redirecting directly to timetable page...`);
-                await page.waitForTimeout(2000);
+                console.warn(`[Login] 503 detected on entry (attempt ${attempts}/${maxAttempts}). Waiting 3s and retrying timetable page...`);
+                await page.waitForTimeout(3000);
                 await page.goto('https://learner.saveetha.in/academics/people_schedule/', { waitUntil: 'domcontentloaded', timeout: 60000 });
             }
 
-            // Try multiple selectors for the username field
+            // Fail fast if still 503 so we don't waste 64s waiting for username selectors on a 503 error page
+            if (await is503(page)) {
+                const title = await page.title().catch(() => '503 Service Temporarily Unavailable');
+                if (attempts < maxAttempts) {
+                    const backoffMs = Math.min(3000 + attempts * 1500, 8000);
+                    console.warn(`[Login] Still 503 (${title}) on attempt ${attempts}/${maxAttempts}. Retrying in ${backoffMs / 1000}s...`);
+                    await page.waitForTimeout(backoffMs);
+                    continue;
+                }
+                throw new Error(`Saveetha portal returned 503 (${title}) after ${maxAttempts} login attempts. URL: ${page.url()}`);
+            }
+
+            // Check if already logged in on learner.saveetha.in (not on /sso/login or accounts.saveetha.in)
+            const curUrl = page.url();
+            if (curUrl.includes('learner.saveetha.in') && !curUrl.includes('/sso/login') && !curUrl.includes('accounts.saveetha.in')) {
+                const hasScheduleOrNav = await page.locator('a[href*="logout"], .navbar, #sidebar, table').first().count().catch(() => 0);
+                if (hasScheduleOrNav > 0) {
+                    console.log(`[Bot] Already logged in for ${user} at ${curUrl}`);
+                    return;
+                }
+            }
+
+            // Try combined selector for the username field (fast single wait instead of 8x8s sequential waits)
             const userSelectors = [
                 '#id_username',
                 'input[name="username"]',
@@ -3807,17 +3829,20 @@ async function doLogin(page, user, pass) {
             ];
 
             let userInput = null;
-            for (const sel of userSelectors) {
-                try {
-                    await page.waitForSelector(sel, { timeout: 8000, state: 'visible' });
-                    userInput = page.locator(sel).first();
-                    break;
-                } catch (_) { }
-            }
+            try {
+                await page.waitForSelector(userSelectors.join(', '), { timeout: 12000, state: 'visible' });
+                for (const sel of userSelectors) {
+                    const loc = page.locator(sel).first();
+                    if (await loc.isVisible().catch(() => false)) {
+                        userInput = loc;
+                        break;
+                    }
+                }
+            } catch (_) { }
 
             if (!userInput) {
                 const title = await page.title().catch(() => 'unknown');
-                if (/50[234]|temporarily unavailable|gateway time/i.test(title) && attempts < maxAttempts) {
+                if ((await is503(page) || /50[234]|temporarily unavailable|gateway time/i.test(title)) && attempts < maxAttempts) {
                     console.warn(`[Login] Portal busy (${title}). Retrying login attempt ${attempts + 1}...`);
                     await page.waitForTimeout(4000);
                     continue;
