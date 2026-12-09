@@ -7559,7 +7559,7 @@ JSON Schema:
                     }
 
                     if (text.startsWith('!adduser')) {
-                        const parts = text.trim().split(/\s+/);
+                        const parts = rawText.trim().split(/\s+/);
                         if (parts.length < 4) {
                             await sendTelegram('Usage: `!adduser <chat_id> <saveetha_user> <saveetha_pass> [name]`', fromChatId);
                             continue;
@@ -7596,6 +7596,8 @@ JSON Schema:
                         if (!targetName) targetName = `User ${targetUser}`;
 
                         ACCOUNTS[targetChatId] = { user: targetUser, pass: targetPass, name: targetName };
+                        passwordResetPendingUsers.delete(targetChatId);
+                        invalidCredentialsUsers.delete(targetChatId);
                         // If user was previously marked blocked, unblock them
                         if (blockedUsers.has(targetChatId)) {
                             blockedUsers.delete(targetChatId);
@@ -7604,12 +7606,23 @@ JSON Schema:
                         await syncAccountsToGist();
                         await sendTelegram(`✅ Added user *${targetUser}* (Name: *${targetName}*) with Chat ID \`${targetChatId}\` and saved to Gist.`, fromChatId);
 
-                        if (!USER_SESSIONS.has(targetChatId) && !blockedUsers.has(targetChatId)) {
+                        if (USER_SESSIONS.has(targetChatId)) {
+                            const oldSess = USER_SESSIONS.get(targetChatId);
+                            try { await oldSess.context.close().catch(() => { }); } catch (_) { }
+                            USER_SESSIONS.delete(targetChatId);
+                        }
+
+                        if (!blockedUsers.has(targetChatId)) {
                             await sendTelegram(`⏳ Spawning session for \`${targetChatId}\`...`, fromChatId);
                             const activeBrowser = await ensureBrowser();
                             spawnUserSession(activeBrowser, targetChatId, ACCOUNTS[targetChatId]).then(success => {
-                                if (success) sendTelegram(`✅ Session ready for \`${targetChatId}\`.`, fromChatId);
-                                else sendTelegram(`❌ Failed to start session for \`${targetChatId}\`.`, fromChatId);
+                                if (success) {
+                                    sendTelegram(`✅ Session ready for \`${targetChatId}\`.`, fromChatId);
+                                } else {
+                                    const errInfo = lastUserErrors.get(String(targetChatId));
+                                    const reason = errInfo && errInfo.error ? `\n⚠️ *Reason:* ${errInfo.error}` : '';
+                                    sendTelegram(`❌ Failed to start session for \`${targetChatId}\`.${reason}`, fromChatId);
+                                }
                             }).catch(err => {
                                 console.error(`[Bot] spawnUserSession unhandled error for ${targetChatId}:`, err.message);
                             });
@@ -7618,7 +7631,7 @@ JSON Schema:
                     }
 
                     if (text.startsWith('!setname')) {
-                        const parts = text.trim().split(/\s+/);
+                        const parts = rawText.trim().split(/\s+/);
                         if (parts.length < 3) {
                             await sendTelegram('Usage: `!setname <chat_id> <new_name>`', fromChatId);
                         } else {
