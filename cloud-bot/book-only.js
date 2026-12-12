@@ -54,6 +54,20 @@ function saveAdminNotifyConfig() {
         fs.writeFileSync(NOTIFY_CONFIG_FILE, JSON.stringify({ enabled: superAdminNotificationsEnabled }, null, 2));
     } catch (_) { }
 }
+const CMD_MONITOR_FILE = path.join(__dirname, 'cmd_monitor.json');
+let cmdMonitorEnabled = true;
+try {
+    if (fs.existsSync(CMD_MONITOR_FILE)) {
+        const d = JSON.parse(fs.readFileSync(CMD_MONITOR_FILE, 'utf8'));
+        if (typeof d.enabled === 'boolean') cmdMonitorEnabled = d.enabled;
+    }
+} catch (_) { }
+function saveCmdMonitorConfig() {
+    try {
+        fs.writeFileSync(CMD_MONITOR_FILE, JSON.stringify({ enabled: cmdMonitorEnabled }, null, 2));
+    } catch (_) { }
+}
+const userCommandHistory = []; // Recent commands from non-super-admin users (max 100)
 const pendingOtpRequests = new Map(); // chatId -> callback function
 const pendingTimeConfirmations = new Map();
 const pendingLeaveConfirmations = new Map(); // chatId -> { params, unusualTime, isTooEarly }
@@ -6764,6 +6778,34 @@ async function main() {
                     continue;
                 }
 
+                // ── Log & Live-Monitor Other Users' Commands (Super Admin Only) ──
+                if (!isSuperAdmin(fromChatId) && userConfig) {
+                    const cmdTime = new Date().toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
+                    const cmdPreview = (hasPhoto ? `[Photo] ${rawText || ''}`.trim() : rawText).replace(/[`*_]/g, '').slice(0, 180);
+                    userCommandHistory.push({
+                        time: cmdTime,
+                        chatId: fromChatId,
+                        user: userConfig.user || 'unknown',
+                        name: userConfig.name || fromChatId,
+                        text: cmdPreview
+                    });
+                    if (userCommandHistory.length > 100) userCommandHistory.shift();
+
+                    if (cmdMonitorEnabled) {
+                        const adminIds = getAdminChatIds();
+                        const alertText =
+                            `👁️ *User Command*\n` +
+                            `👤 *${userConfig.name || fromChatId}* (\`${userConfig.user || '?'}\` | \`${fromChatId}\`)\n` +
+                            `💬 \`${cmdPreview}\`\n` +
+                            `🚫 Block: \`!block ${fromChatId}\``;
+                        for (const adminId of adminIds) {
+                            if (String(adminId) !== fromChatId) {
+                                sendTelegram(alertText, adminId).catch(() => { });
+                            }
+                        }
+                    }
+                }
+
                 let text = rawText.toLowerCase();
 
                 // ── OTP Intercept ───────────────────────────────────────────
@@ -7346,7 +7388,9 @@ JSON Schema:
                             `\`!allprogress\` — View active tasks across all users\n` +
                             `\`!stopuser <chatId> [keyword]\` — Stop all/specific tasks for a user\n` +
                             `\`!cleartasks\` — Wipe all stuck tasks instantly\n` +
-                            `\`!block <chatId>\` / \`!unblock <chatId>\` — Block or unblock a user\n` +
+                            `\`!block <chatId/roll>\` / \`!unblock <chatId/roll>\` — Block or unblock a user\n` +
+                            `\`!usercmds [chatId/roll]\` — View recent commands sent by other users\n` +
+                            `\`!cmdmonitor <on/off>\` — Toggle live alerts of other users' commands\n` +
                             `\`!broadcast <msg>\` — Send an announcement to all users\n` +
                             `\`!adminnotify <on/off>\` — Toggle booking & scan alerts\n\n` +
                             `*🏨 Hostel, OTP & Voice Calls (Super Admin):*\n` +
@@ -7573,15 +7617,32 @@ JSON Schema:
                     }
 
                     if (text.startsWith('!block ')) {
-                        const targetId = text.substring(7).trim();
+                        const arg = text.substring(7).trim();
+                        const targetId = ACCOUNTS[arg] ? arg : Object.keys(ACCOUNTS).find(id => ACCOUNTS[id] && String(ACCOUNTS[id].user) === arg);
                         if (!targetId || !ACCOUNTS[targetId]) {
-                            await sendTelegram(`⚠️ Invalid user ID or user not found.`, fromChatId);
+                            await sendTelegram(`⚠️ Invalid user ID/roll or user not found.`, fromChatId);
                         } else if (isSuperAdmin(targetId)) {
                             await sendTelegram(`⚠️ Cannot block the super admin.`, fromChatId);
                         } else {
                             blockedUsers.add(targetId);
                             saveBlockedUsers();
-                            await sendTelegram(`🚫 User \`${targetId}\` (*${ACCOUNTS[targetId].name}*) has been blocked.`, fromChatId);
+
+                            // Stop any active tasks belonging to this user
+                            let stoppedTasks = 0;
+                            activeTasks.forEach((t) => {
+                                if (String(t.fromChatId) === String(targetId) && !t.stopRequested) {
+                                    t.stopRequested = true;
+                                    stoppedTasks++;
+                                }
+                            });
+                            if (stoppedTasks > 0) saveTasks();
+
+                            await sendTelegram(
+                                `🚫 User *${ACCOUNTS[targetId].name}* (\`${ACCOUNTS[targetId].user}\` | \`${targetId}\`) has been *blocked*.\n` +
+                                `${stoppedTasks > 0 ? `🛑 Stopped *${stoppedTasks}* active task(s).\n` : ''}` +
+                                `_To unblock later: \`!unblock ${targetId}\`_`,
+                                fromChatId
+                            );
 
                             // Close their active session
                             if (USER_SESSIONS.has(targetId)) {
@@ -7595,9 +7656,10 @@ JSON Schema:
                     }
 
                     if (text.startsWith('!unblock ')) {
-                        const targetId = text.substring(9).trim();
+                        const arg = text.substring(9).trim();
+                        const targetId = ACCOUNTS[arg] ? arg : (Object.keys(ACCOUNTS).find(id => ACCOUNTS[id] && String(ACCOUNTS[id].user) === arg) || arg);
                         if (!targetId) {
-                            await sendTelegram(`⚠️ Please provide a user ID.`, fromChatId);
+                            await sendTelegram(`⚠️ Please provide a user ID or roll number.`, fromChatId);
                         } else if (blockedUsers.has(targetId)) {
                             blockedUsers.delete(targetId);
                             saveBlockedUsers();
@@ -7616,6 +7678,43 @@ JSON Schema:
                             }
                         } else {
                             await sendTelegram(`⚠️ User \`${targetId}\` is not blocked.`, fromChatId);
+                        }
+                        continue;
+                    }
+
+                    if (text === '!usercmds' || text.startsWith('!usercmds ') || text === '!cmds' || text.startsWith('!cmds ')) {
+                        const filterArg = rawText.replace(/^!(usercmds|cmds)\s*/i, '').trim();
+                        let entries = userCommandHistory;
+                        if (filterArg) {
+                            entries = entries.filter(e => String(e.chatId) === filterArg || String(e.user) === filterArg || e.name.toLowerCase().includes(filterArg.toLowerCase()));
+                        }
+                        const recent = entries.slice(-20);
+                        if (recent.length === 0) {
+                            await sendTelegram(`📭 *No user commands recorded${filterArg ? ` for "${filterArg}"` : ''}.*\n\n_Live monitor is currently *${cmdMonitorEnabled ? 'ON' : 'OFF'}* (\`!cmdmonitor on/off\`)._`, fromChatId);
+                        } else {
+                            let out = `👁️ *Recent User Commands (${recent.length})*\n_Live Monitor: ${cmdMonitorEnabled ? '🟢 ON' : '🔴 OFF'}_\n\n`;
+                            for (const item of recent) {
+                                const blk = blockedUsers.has(item.chatId) ? ' 🚫' : '';
+                                out += `• \`${item.time}\` *${item.name}* (\`${item.user}\` | \`${item.chatId}\`)${blk}\n  💬 \`${item.text}\`\n`;
+                            }
+                            out += `\n_To block a user: \`!block <chatId_or_roll>\`_`;
+                            await sendTelegram(out, fromChatId);
+                        }
+                        continue;
+                    }
+
+                    if (text === '!cmdmonitor' || text.startsWith('!cmdmonitor ') || text === '!watch' || text.startsWith('!watch ')) {
+                        const param = text.replace(/^!(cmdmonitor|watch)\s*/i, '').trim().toLowerCase();
+                        if (param === 'on') {
+                            cmdMonitorEnabled = true;
+                            saveCmdMonitorConfig();
+                            await sendTelegram(`👁️ Live user command monitor turned *ON*. You will see all commands sent by other users.`, fromChatId);
+                        } else if (param === 'off') {
+                            cmdMonitorEnabled = false;
+                            saveCmdMonitorConfig();
+                            await sendTelegram(`🙈 Live user command monitor turned *OFF*. You can still view history anytime with \`!usercmds\`.`, fromChatId);
+                        } else {
+                            await sendTelegram(`ℹ️ *User Command Monitor:* ${cmdMonitorEnabled ? '🟢 ON' : '🔴 OFF'}\nUsage: \`!cmdmonitor on\` or \`!cmdmonitor off\`\nHistory: \`!usercmds [chatId/roll]\``, fromChatId);
                         }
                         continue;
                     }
