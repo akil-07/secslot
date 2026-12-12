@@ -6705,7 +6705,7 @@ async function main() {
             for (const t of loaded) {
                 if (t.stopRequested || t.phase === 'Cancelling slot') continue; // Skip finished/unbook ones
                 const userConf = getUserConfig(t.fromChatId);
-                if (!userConf) continue;
+                if (!userConf || blockedUsers.has(String(t.fromChatId))) continue;
                 const taskObj = {
                     ...t,
                     phase: 'Resuming from restart...',
@@ -6757,7 +6757,7 @@ async function main() {
                 if (!activeTasks.has(t.id)) {
                     if (t.stopRequested || t.phase === 'Cancelling slot') continue;
                     const userConf = getUserConfig(t.fromChatId);
-                    if (!userConf) continue;
+                    if (!userConf || blockedUsers.has(String(t.fromChatId))) continue;
                     const taskObj = {
                         ...t,
                         phase: 'Picked up from database',
@@ -6810,8 +6810,7 @@ async function main() {
                 const userConfig = getUserConfig(fromChatId);
 
                 if (!userConfig && !isSuperAdmin(fromChatId)) {
-                    console.log(`[Bot] Message from unregistered chat: ${fromChatId}`);
-                    await sendTelegram(`⚠️ Your Chat ID (\`${fromChatId}\`) is not registered.\nPlease ask the bot admin to add you using:\n\`!adduser ${fromChatId} <roll_no> <password>\``, fromChatId);
+                    console.log(`[Bot] Blocked/ignored message from unregistered chat: ${fromChatId}`);
                     continue;
                 }
 
