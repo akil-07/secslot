@@ -3772,39 +3772,59 @@ async function recover503ViaTimetable(page, contextLabel = '') {
     return false;
 }
 
+// Global login queue (max 2 concurrent logins) to prevent triggering Saveetha nginx 503 rate limits
+let activeLoginCount = 0;
+const loginWaitQueue = [];
+async function acquireLoginSlot() {
+    if (activeLoginCount < 2) {
+        activeLoginCount++;
+        return;
+    }
+    await new Promise(resolve => loginWaitQueue.push(resolve));
+    activeLoginCount++;
+}
+function releaseLoginSlot() {
+    activeLoginCount = Math.max(0, activeLoginCount - 1);
+    if (loginWaitQueue.length > 0) {
+        const next = loginWaitQueue.shift();
+        setTimeout(next, 1200); // Small stagger before next queued login
+    }
+}
+
 async function doLogin(page, user, pass) {
-    console.log(`[Bot] Logging in as ${user}...`);
+    await acquireLoginSlot();
+    try {
+        console.log(`[Bot] Logging in as ${user}...`);
 
-    let attempts = 0;
-    const maxAttempts = 6;
+        const entryUrls = [
+            'https://learner.saveetha.in/academics/people_schedule/',
+            'https://learner.saveetha.in/academicevents/event-booking/',
+            'https://learner.saveetha.in/sso/login/',
+            'https://learner.saveetha.in/'
+        ];
 
-    while (attempts < maxAttempts) {
-        attempts++;
-        try {
-            if (attempts > 1 || !page.url().includes('accounts.saveetha.in')) {
-                // Directly navigate to people_schedule instead of "/" to avoid the frequent 503 error on the home dashboard.
-                // If not logged in, Saveetha automatically redirects to accounts.saveetha.in with next=/academics/people_schedule/
-                await page.goto('https://learner.saveetha.in/academics/people_schedule/', { waitUntil: 'domcontentloaded', timeout: 60000 });
-            }
+        let attempts = 0;
+        const maxAttempts = 7;
 
-            // If 503 error hit, recover immediately by redirecting directly to timetable page
-            if (await is503(page)) {
-                console.warn(`[Login] 503 detected on entry (attempt ${attempts}/${maxAttempts}). Waiting 3s and retrying timetable page...`);
-                await page.waitForTimeout(3000);
-                await page.goto('https://learner.saveetha.in/academics/people_schedule/', { waitUntil: 'domcontentloaded', timeout: 60000 });
-            }
-
-            // Fail fast if still 503 so we don't waste 64s waiting for username selectors on a 503 error page
-            if (await is503(page)) {
-                const title = await page.title().catch(() => '503 Service Temporarily Unavailable');
-                if (attempts < maxAttempts) {
-                    const backoffMs = Math.min(3000 + attempts * 1500, 8000);
-                    console.warn(`[Login] Still 503 (${title}) on attempt ${attempts}/${maxAttempts}. Retrying in ${backoffMs / 1000}s...`);
-                    await page.waitForTimeout(backoffMs);
-                    continue;
+        while (attempts < maxAttempts) {
+            attempts++;
+            try {
+                if (attempts > 1 || !page.url().includes('accounts.saveetha.in')) {
+                    const targetEntry = entryUrls[(attempts - 1) % entryUrls.length];
+                    await page.goto(targetEntry, { waitUntil: 'domcontentloaded', timeout: 60000 });
                 }
-                throw new Error(`Saveetha portal returned 503 (${title}) after ${maxAttempts} login attempts. URL: ${page.url()}`);
-            }
+
+                // Fail fast if 503/502/504 so we don't hammer the server twice in one attempt or waste 12s on selectors
+                if (await is503(page)) {
+                    const title = await page.title().catch(() => '503 Service Temporarily Unavailable');
+                    if (attempts < maxAttempts) {
+                        const backoffMs = Math.min(3000 + attempts * 2000, 15000) + Math.floor(Math.random() * 1500);
+                        console.warn(`[Login] 503 detected (${title}) for ${user} (attempt ${attempts}/${maxAttempts}). Waiting ${(backoffMs / 1000).toFixed(1)}s before retry...`);
+                        await page.waitForTimeout(backoffMs);
+                        continue;
+                    }
+                    throw new Error(`Saveetha portal returned 503 (${title}) after ${maxAttempts} login attempts. URL: ${page.url()}`);
+                }
 
             // Check if already logged in on learner.saveetha.in (not on /sso/login or accounts.saveetha.in)
             const curUrl = page.url();
@@ -3974,6 +3994,9 @@ async function doLogin(page, user, pass) {
             console.warn(`[Login] Error on attempt ${attempts}: ${err.message}. Retrying in 3s...`);
             await page.waitForTimeout(3000);
         }
+    }
+    } finally {
+        releaseLoginSlot();
     }
 }
 
@@ -6630,7 +6653,9 @@ async function main() {
                 session = USER_SESSIONS.get(chatId);
                 await sendTelegram(`✅ Session successfully initialized! Please send your command again if needed.`, chatId);
             } else {
-                await sendTelegram(`❌ Failed to initialize session. The Saveetha portal might be down or slow. Please try again later.`, chatId);
+                const errInfo = lastUserErrors.get(String(chatId));
+                const reason = errInfo && errInfo.error ? `\n⚠️ *Reason:* ${errInfo.error}` : '';
+                await sendTelegram(`❌ Failed to initialize session. The Saveetha portal might be down or slow. Please try again later.${reason}`, chatId);
                 return null;
             }
         }
