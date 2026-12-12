@@ -3781,7 +3781,7 @@ async function doLogin(page, user, pass) {
     while (attempts < maxAttempts) {
         attempts++;
         try {
-            if (!page.url().includes('accounts.saveetha.in')) {
+            if (attempts > 1 || !page.url().includes('accounts.saveetha.in')) {
                 // Directly navigate to people_schedule instead of "/" to avoid the frequent 503 error on the home dashboard.
                 // If not logged in, Saveetha automatically redirects to accounts.saveetha.in with next=/academics/people_schedule/
                 await page.goto('https://learner.saveetha.in/academics/people_schedule/', { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -5367,14 +5367,24 @@ function startTimetableSchedulers(userSessions) {
     console.log('[Scheduler] All timetable schedulers started.');
 }
 
-async function spawnUserSession(browser, chatId, config) {
-    try {
-        const activeBrowser = (browser && browser.isConnected()) ? browser : await ensureBrowser();
-        console.log(`[Bot] Spawning session for ${config.name} (${chatId})...`);
-        const userContext = await activeBrowser.newContext();
-        const hotPage = await userContext.newPage();
+const pendingSessionSpawns = new Map(); // chatId/sessionKey -> Promise<boolean>
 
-        await doLogin(hotPage, config.user, config.pass);
+async function spawnUserSession(browser, chatId, config) {
+    const key = String(chatId);
+    if (pendingSessionSpawns.has(key)) {
+        console.log(`[Bot] Session spawn already in progress for ${key}, awaiting existing login...`);
+        return await pendingSessionSpawns.get(key);
+    }
+
+    const spawnPromise = (async () => {
+        let userContext = null;
+        try {
+            const activeBrowser = (browser && browser.isConnected()) ? browser : await ensureBrowser();
+            console.log(`[Bot] Spawning session for ${config.name} (${chatId})...`);
+            userContext = await activeBrowser.newContext();
+            const hotPage = await userContext.newPage();
+
+            await doLogin(hotPage, config.user, config.pass);
 
         console.log(`[Bot] Preparing Hot Tab for ${config.name}...`);
         try {
@@ -5494,7 +5504,18 @@ async function spawnUserSession(browser, chatId, config) {
             }
         }
         recordUserError(alertChatId, 'spawnUserSession', err.message);
+        if (userContext) {
+            try { await userContext.close().catch(() => { }); } catch (_) { }
+        }
         return false;
+    }
+    })();
+
+    pendingSessionSpawns.set(key, spawnPromise);
+    try {
+        return await spawnPromise;
+    } finally {
+        pendingSessionSpawns.delete(key);
     }
 }
 
@@ -8787,7 +8808,9 @@ JSON Schema:
                 const activeBrowser = await ensureBrowser();
                 const success = await spawnUserSession(activeBrowser, sessionKey, userConfig);
                 if (!success) {
-                    await sendTelegram(`❌ Failed to initialize session for \`${userConfig?.user || sessionKey}\`. Please check credentials or try again later.`, fromChatId);
+                    const errInfo = lastUserErrors.get(String(fromChatId));
+                    const reason = errInfo && errInfo.error ? `\n⚠️ *Reason:* ${errInfo.error}` : '';
+                    await sendTelegram(`❌ Failed to initialize session for \`${userConfig?.user || sessionKey}\`.${reason}`, fromChatId);
                     return;
                 }
                 session = USER_SESSIONS.get(sessionKey);
