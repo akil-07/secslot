@@ -3772,29 +3772,51 @@ async function recover503ViaTimetable(page, contextLabel = '') {
     return false;
 }
 
-// Global login queue (max 2 concurrent logins) to prevent triggering Saveetha nginx 503 rate limits
-let activeLoginCount = 0;
-const loginWaitQueue = [];
-async function acquireLoginSlot() {
-    if (activeLoginCount < 2) {
-        activeLoginCount++;
-        return;
-    }
-    await new Promise(resolve => loginWaitQueue.push(resolve));
-    activeLoginCount++;
-}
-function releaseLoginSlot() {
-    activeLoginCount = Math.max(0, activeLoginCount - 1);
-    if (loginWaitQueue.length > 0) {
-        const next = loginWaitQueue.shift();
-        setTimeout(next, 1200); // Small stagger before next queued login
+// Dual login queue: interactive/priority commands NEVER wait behind background startup logins!
+let activePriorityLogins = 0;
+let activeBgLogins = 0;
+const priorityLoginQueue = [];
+const bgLoginQueue = [];
+
+async function acquireLoginSlot(isPriority = true) {
+    if (isPriority) {
+        if (activePriorityLogins < 3) {
+            activePriorityLogins++;
+            return;
+        }
+        await new Promise(resolve => priorityLoginQueue.push(resolve));
+        activePriorityLogins++;
+    } else {
+        if (activeBgLogins < 2) {
+            activeBgLogins++;
+            return;
+        }
+        await new Promise(resolve => bgLoginQueue.push(resolve));
+        activeBgLogins++;
     }
 }
 
-async function doLogin(page, user, pass) {
-    await acquireLoginSlot();
+function releaseLoginSlot(isPriority = true) {
+    if (isPriority) {
+        activePriorityLogins = Math.max(0, activePriorityLogins - 1);
+        if (priorityLoginQueue.length > 0) {
+            const next = priorityLoginQueue.shift();
+            setTimeout(next, 400);
+        }
+    } else {
+        activeBgLogins = Math.max(0, activeBgLogins - 1);
+        if (bgLoginQueue.length > 0) {
+            const next = bgLoginQueue.shift();
+            setTimeout(next, 1200);
+        }
+    }
+}
+
+async function doLogin(page, user, pass, options = {}) {
+    const isPriority = options.priority !== false;
+    await acquireLoginSlot(isPriority);
     try {
-        console.log(`[Bot] Logging in as ${user}...`);
+        console.log(`[Bot] Logging in as ${user}${isPriority ? ' [priority]' : ' [bg]'}...`);
 
         const entryUrls = [
             'https://learner.saveetha.in/academics/people_schedule/',
@@ -3804,7 +3826,7 @@ async function doLogin(page, user, pass) {
         ];
 
         let attempts = 0;
-        const maxAttempts = 7;
+        const maxAttempts = isPriority ? 6 : 4;
 
         while (attempts < maxAttempts) {
             attempts++;
@@ -3996,7 +4018,7 @@ async function doLogin(page, user, pass) {
         }
     }
     } finally {
-        releaseLoginSlot();
+        releaseLoginSlot(isPriority);
     }
 }
 
@@ -5392,7 +5414,8 @@ function startTimetableSchedulers(userSessions) {
 
 const pendingSessionSpawns = new Map(); // chatId/sessionKey -> Promise<boolean>
 
-async function spawnUserSession(browser, chatId, config) {
+async function spawnUserSession(browser, chatId, config, options = {}) {
+    const isPriority = options.priority !== false;
     const key = String(chatId);
     if (pendingSessionSpawns.has(key)) {
         console.log(`[Bot] Session spawn already in progress for ${key}, awaiting existing login...`);
@@ -5407,7 +5430,7 @@ async function spawnUserSession(browser, chatId, config) {
             userContext = await activeBrowser.newContext();
             const hotPage = await userContext.newPage();
 
-            await doLogin(hotPage, config.user, config.pass);
+            await doLogin(hotPage, config.user, config.pass, { priority: isPriority });
 
         console.log(`[Bot] Preparing Hot Tab for ${config.name}...`);
         try {
@@ -6464,8 +6487,14 @@ async function main() {
     await initAccounts();
 
     // Set up accounts non-blocking (in the background)
-    // Filter out blocked users from the initial startup sequence
-    const accountEntries = Object.entries(ACCOUNTS).filter(([chatId]) => !blockedUsers.has(chatId));
+    // Filter out blocked users from the initial startup sequence, and prioritize Super Admin (25013635) first
+    const accountEntries = Object.entries(ACCOUNTS)
+        .filter(([chatId]) => !blockedUsers.has(chatId))
+        .sort(([, a], [, b]) => {
+            if (String(a.user) === '25013635') return -1;
+            if (String(b.user) === '25013635') return 1;
+            return 0;
+        });
     accountEntries.forEach(([chatId, config]) => {
         if (config.user === '25013635') {
             config.name = 'Akil S.';
@@ -6477,9 +6506,9 @@ async function main() {
     (async () => {
         console.log('[Bot] Starting concurrent logins in the background with stagger...');
         await Promise.all(accountEntries.map(async ([chatId, config], index) => {
-            // Stagger by 2.5 seconds each to avoid hammering the SSO server and getting rate-limited
-            await new Promise(r => setTimeout(r, index * 2500));
-            await spawnUserSession(browser, chatId, config);
+            // Stagger by 1.5 seconds each; background login queue caps concurrency at 2
+            await new Promise(r => setTimeout(r, index * 1500));
+            await spawnUserSession(browser, chatId, config, { priority: false });
         }));
 
         // Retry failed logins up to 2 more times before declaring online (skipping accounts waiting for password reset or invalid credentials)
@@ -6490,8 +6519,8 @@ async function main() {
             console.log(`[Bot] Retry ${retry}/${MAX_STARTUP_RETRIES}: ${failedAccounts.length} account(s) failed to login, retrying in 10s...`);
             await new Promise(r => setTimeout(r, 10000));
             await Promise.all(failedAccounts.map(async ([chatId, config], index) => {
-                await new Promise(r => setTimeout(r, index * 2500));
-                await spawnUserSession(browser, chatId, config);
+                await new Promise(r => setTimeout(r, index * 1500));
+                await spawnUserSession(browser, chatId, config, { priority: false });
             }));
         }
 
@@ -6532,7 +6561,7 @@ async function main() {
         if (remaining.length > 0) {
             console.log(`[Bot] Background retry: ${remaining.length} account(s) offline, retrying...`);
             for (const [chatId, config] of remaining) {
-                await spawnUserSession(browser, chatId, config);
+                await spawnUserSession(browser, chatId, config, { priority: false });
             }
         }
     }, 60000); // Retry every 60 seconds
