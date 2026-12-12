@@ -68,6 +68,19 @@ function saveCmdMonitorConfig() {
     } catch (_) { }
 }
 const userCommandHistory = []; // Recent commands from non-super-admin users (max 100)
+const SCAN_MONITOR_FILE = path.join(__dirname, 'scan_monitor.json');
+let scanMonitorEnabled = true;
+try {
+    if (fs.existsSync(SCAN_MONITOR_FILE)) {
+        const d = JSON.parse(fs.readFileSync(SCAN_MONITOR_FILE, 'utf8'));
+        if (typeof d.enabled === 'boolean') scanMonitorEnabled = d.enabled;
+    }
+} catch (_) { }
+function saveScanMonitorConfig() {
+    try {
+        fs.writeFileSync(SCAN_MONITOR_FILE, JSON.stringify({ enabled: scanMonitorEnabled }, null, 2));
+    } catch (_) { }
+}
 const pendingOtpRequests = new Map(); // chatId -> callback function
 const pendingTimeConfirmations = new Map();
 const pendingLeaveConfirmations = new Map(); // chatId -> { params, unusualTime, isTooEarly }
@@ -3862,176 +3875,176 @@ async function doLogin(page, user, pass, options = {}) {
                     throw new Error(`Saveetha portal returned 503 (${title}) after ${maxAttempts} login attempts. URL: ${page.url()}`);
                 }
 
-            // Check if already logged in on learner.saveetha.in (not on /sso/login or accounts.saveetha.in)
-            const curUrl = page.url();
-            if (curUrl.includes('learner.saveetha.in') && !curUrl.includes('/sso/login') && !curUrl.includes('accounts.saveetha.in')) {
-                const hasScheduleOrNav = await page.locator('a[href*="logout"], .navbar, #sidebar, table').first().count().catch(() => 0);
-                if (hasScheduleOrNav > 0) {
-                    console.log(`[Bot] Already logged in for ${user} at ${curUrl}`);
-                    return;
-                }
-            }
-
-            // Try combined selector for the username field (fast single wait instead of 8x8s sequential waits)
-            const userSelectors = [
-                '#id_username',
-                'input[name="username"]',
-                'input[name="uid"]',
-                '#username',
-                'input[type="text"]',
-                'input[placeholder*="user" i]',
-                'input[placeholder*="id" i]',
-                'input[placeholder*="roll" i]'
-            ];
-
-            let userInput = null;
-            try {
-                await page.waitForSelector(userSelectors.join(', '), { timeout: 12000, state: 'visible' });
-                for (const sel of userSelectors) {
-                    const loc = page.locator(sel).first();
-                    if (await loc.isVisible().catch(() => false)) {
-                        userInput = loc;
-                        break;
+                // Check if already logged in on learner.saveetha.in (not on /sso/login or accounts.saveetha.in)
+                const curUrl = page.url();
+                if (curUrl.includes('learner.saveetha.in') && !curUrl.includes('/sso/login') && !curUrl.includes('accounts.saveetha.in')) {
+                    const hasScheduleOrNav = await page.locator('a[href*="logout"], .navbar, #sidebar, table').first().count().catch(() => 0);
+                    if (hasScheduleOrNav > 0) {
+                        console.log(`[Bot] Already logged in for ${user} at ${curUrl}`);
+                        return;
                     }
                 }
-            } catch (_) { }
 
-            if (!userInput) {
-                const title = await page.title().catch(() => 'unknown');
-                if ((await is503(page) || /50[234]|temporarily unavailable|gateway time/i.test(title)) && attempts < maxAttempts) {
-                    console.warn(`[Login] Portal busy (${title}). Retrying login attempt ${attempts + 1}...`);
-                    await page.waitForTimeout(4000);
-                    continue;
-                }
-                throw new Error(`Could not find username input on login page. URL: ${page.url()}, Title: ${title}`);
-            }
+                // Try combined selector for the username field (fast single wait instead of 8x8s sequential waits)
+                const userSelectors = [
+                    '#id_username',
+                    'input[name="username"]',
+                    'input[name="uid"]',
+                    '#username',
+                    'input[type="text"]',
+                    'input[placeholder*="user" i]',
+                    'input[placeholder*="id" i]',
+                    'input[placeholder*="roll" i]'
+                ];
 
-            // Fill using React-compatible method
-            await userInput.fill(String(user));
-
-            const passInput = page.locator('input[type="password"]').first();
-            await passInput.fill(String(pass));
-
-            // Click login button
-            const loginSelectors = [
-                'button[type="submit"]',
-                'input[type="submit"]',
-                'button:has-text("Login")',
-                'button:has-text("Sign in")',
-                'button:has-text("Log in")'
-            ];
-
-            let clicked = false;
-            for (const sel of loginSelectors) {
+                let userInput = null;
                 try {
-                    const btn = page.locator(sel).first();
-                    if (await btn.count() > 0) {
-                        await btn.click({ force: true });
-                        clicked = true;
-                        break;
+                    await page.waitForSelector(userSelectors.join(', '), { timeout: 12000, state: 'visible' });
+                    for (const sel of userSelectors) {
+                        const loc = page.locator(sel).first();
+                        if (await loc.isVisible().catch(() => false)) {
+                            userInput = loc;
+                            break;
+                        }
                     }
                 } catch (_) { }
-            }
-            if (!clicked) await page.keyboard.press('Enter');
 
-            await page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => null);
-
-            // Wait for SSO redirects to complete
-            try {
-                await page.waitForURL(url => !url.href.includes('accounts.saveetha.in'), { timeout: 15000 });
-            } catch (e) {
-                // ignore timeout, we'll validate the URL next
-            }
-            await page.waitForTimeout(1000);
-
-            // 503 recovery right after login redirect
-            if (await is503(page)) {
-                console.warn(`[Login] ⚠️ 503 Service Unavailable encountered post-login! Directly redirecting to timetable page...`);
-                await page.goto('https://learner.saveetha.in/academics/people_schedule/', { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => null);
-                await page.waitForTimeout(2000);
-            }
-
-            let finalUrl = page.url();
-
-            if (finalUrl.includes('/change-password')) {
-                console.warn(`[Login] 🔐 ${user}: Password reset required on Saveetha portal`);
-                const err = new Error(`Account ${user} must change password on Saveetha portal (Saveetha enforced a mandatory password reset on accounts.saveetha.in). Use !changepass <new_pass> or change it on https://accounts.saveetha.in and use !setpass <new_pass>.`);
-                err.code = 'PASSWORD_CHANGE_REQUIRED';
-                throw err;
-            }
-
-            if (finalUrl.includes('accounts.saveetha.in')) {
-                // Check if there is an explicit error message on the page
-                let errorMsg = await page.evaluate(() => {
-                    const el = document.querySelector('.alert-danger, .errorlist, .invalid-feedback, #error-message, .error, p.help-block-error');
-                    return el ? el.innerText.trim() : '';
-                });
-
-                if (!errorMsg) {
-                    // No error banner found! Server was just slow completing SSO token redirect.
-                    console.log(`[Login] Still on accounts.saveetha.in but no error banner found. Waiting 4s for SSO redirect or navigating directly to portal...`);
-                    await page.waitForTimeout(2000);
-                    await page.waitForURL(url => !url.href.includes('accounts.saveetha.in'), { timeout: 8000 }).catch(() => null);
-                    finalUrl = page.url();
-
-                    // If still stuck on accounts.saveetha.in, navigate directly to timetable to check if session was authenticated
-                    if (finalUrl.includes('accounts.saveetha.in')) {
-                        console.log(`[Login] Attempting direct navigation to timetable to verify if session cookie was established...`);
-                        await page.goto('https://learner.saveetha.in/academics/people_schedule/', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => null);
-                        await page.waitForTimeout(2000);
-                        finalUrl = page.url();
+                if (!userInput) {
+                    const title = await page.title().catch(() => 'unknown');
+                    if ((await is503(page) || /50[234]|temporarily unavailable|gateway time/i.test(title)) && attempts < maxAttempts) {
+                        console.warn(`[Login] Portal busy (${title}). Retrying login attempt ${attempts + 1}...`);
+                        await page.waitForTimeout(4000);
+                        continue;
                     }
+                    throw new Error(`Could not find username input on login page. URL: ${page.url()}, Title: ${title}`);
                 }
 
-                // If still on accounts.saveetha.in after recovery attempt, re-check for genuine error banner
+                // Fill using React-compatible method
+                await userInput.fill(String(user));
+
+                const passInput = page.locator('input[type="password"]').first();
+                await passInput.fill(String(pass));
+
+                // Click login button
+                const loginSelectors = [
+                    'button[type="submit"]',
+                    'input[type="submit"]',
+                    'button:has-text("Login")',
+                    'button:has-text("Sign in")',
+                    'button:has-text("Log in")'
+                ];
+
+                let clicked = false;
+                for (const sel of loginSelectors) {
+                    try {
+                        const btn = page.locator(sel).first();
+                        if (await btn.count() > 0) {
+                            await btn.click({ force: true });
+                            clicked = true;
+                            break;
+                        }
+                    } catch (_) { }
+                }
+                if (!clicked) await page.keyboard.press('Enter');
+
+                await page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => null);
+
+                // Wait for SSO redirects to complete
+                try {
+                    await page.waitForURL(url => !url.href.includes('accounts.saveetha.in'), { timeout: 15000 });
+                } catch (e) {
+                    // ignore timeout, we'll validate the URL next
+                }
+                await page.waitForTimeout(1000);
+
+                // 503 recovery right after login redirect
+                if (await is503(page)) {
+                    console.warn(`[Login] ⚠️ 503 Service Unavailable encountered post-login! Directly redirecting to timetable page...`);
+                    await page.goto('https://learner.saveetha.in/academics/people_schedule/', { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => null);
+                    await page.waitForTimeout(2000);
+                }
+
+                let finalUrl = page.url();
+
+                if (finalUrl.includes('/change-password')) {
+                    console.warn(`[Login] 🔐 ${user}: Password reset required on Saveetha portal`);
+                    const err = new Error(`Account ${user} must change password on Saveetha portal (Saveetha enforced a mandatory password reset on accounts.saveetha.in). Use !changepass <new_pass> or change it on https://accounts.saveetha.in and use !setpass <new_pass>.`);
+                    err.code = 'PASSWORD_CHANGE_REQUIRED';
+                    throw err;
+                }
+
                 if (finalUrl.includes('accounts.saveetha.in')) {
-                    errorMsg = await page.evaluate(() => {
+                    // Check if there is an explicit error message on the page
+                    let errorMsg = await page.evaluate(() => {
                         const el = document.querySelector('.alert-danger, .errorlist, .invalid-feedback, #error-message, .error, p.help-block-error');
                         return el ? el.innerText.trim() : '';
                     });
-                    if (errorMsg) {
-                        console.warn(`[Login] ❌ ${user}: ${errorMsg}`);
-                        const err = new Error(`Login failed for ${user}: ${errorMsg}`);
-                        err.code = 'INVALID_CREDENTIALS';
-                        throw err;
-                    } else {
-                        // Truly slow/stuck SSO gateway — let the retry loop attempt again without falsely marking credentials invalid
-                        throw new Error(`Login timed out waiting for Saveetha SSO redirect on ${finalUrl}`);
-                    }
-                }
-            }
 
-            console.log(`[Bot] ✅ ${user} logged in successfully.`);
+                    if (!errorMsg) {
+                        // No error banner found! Server was just slow completing SSO token redirect.
+                        console.log(`[Login] Still on accounts.saveetha.in but no error banner found. Waiting 4s for SSO redirect or navigating directly to portal...`);
+                        await page.waitForTimeout(2000);
+                        await page.waitForURL(url => !url.href.includes('accounts.saveetha.in'), { timeout: 8000 }).catch(() => null);
+                        finalUrl = page.url();
 
-            // Extract & remember real name from bottom left of the portal
-            try {
-                const profile = await extractStudentProfileFromPage(page);
-                if (profile && profile.name) {
-                    console.log(`[Bot] 👤 Identified user from portal: ${profile.name} (${profile.roll || user})`);
-                    if (page._userConfig) {
-                        page._userConfig.name = profile.name;
-                    }
-                    let changed = false;
-                    for (const [cid, acc] of Object.entries(ACCOUNTS)) {
-                        if (acc && String(acc.user) === String(user)) {
-                            if (acc.name !== profile.name) {
-                                acc.name = profile.name;
-                                changed = true;
-                            }
+                        // If still stuck on accounts.saveetha.in, navigate directly to timetable to check if session was authenticated
+                        if (finalUrl.includes('accounts.saveetha.in')) {
+                            console.log(`[Login] Attempting direct navigation to timetable to verify if session cookie was established...`);
+                            await page.goto('https://learner.saveetha.in/academics/people_schedule/', { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => null);
+                            await page.waitForTimeout(2000);
+                            finalUrl = page.url();
                         }
                     }
-                    if (changed) syncAccountsToGist().catch(() => { });
-                }
-            } catch (_) { }
 
-            return; // Login succeeded
-        } catch (err) {
-            const isClosedErr = page.isClosed() || /target page, context or browser has been closed/i.test(err.message || '');
-            if (isClosedErr || err.code === 'PASSWORD_CHANGE_REQUIRED' || err.code === 'INVALID_CREDENTIALS' || attempts >= maxAttempts) throw err;
-            console.warn(`[Login] Error on attempt ${attempts}: ${err.message}. Retrying in 3s...`);
-            await new Promise(r => setTimeout(r, 3000));
+                    // If still on accounts.saveetha.in after recovery attempt, re-check for genuine error banner
+                    if (finalUrl.includes('accounts.saveetha.in')) {
+                        errorMsg = await page.evaluate(() => {
+                            const el = document.querySelector('.alert-danger, .errorlist, .invalid-feedback, #error-message, .error, p.help-block-error');
+                            return el ? el.innerText.trim() : '';
+                        });
+                        if (errorMsg) {
+                            console.warn(`[Login] ❌ ${user}: ${errorMsg}`);
+                            const err = new Error(`Login failed for ${user}: ${errorMsg}`);
+                            err.code = 'INVALID_CREDENTIALS';
+                            throw err;
+                        } else {
+                            // Truly slow/stuck SSO gateway — let the retry loop attempt again without falsely marking credentials invalid
+                            throw new Error(`Login timed out waiting for Saveetha SSO redirect on ${finalUrl}`);
+                        }
+                    }
+                }
+
+                console.log(`[Bot] ✅ ${user} logged in successfully.`);
+
+                // Extract & remember real name from bottom left of the portal
+                try {
+                    const profile = await extractStudentProfileFromPage(page);
+                    if (profile && profile.name) {
+                        console.log(`[Bot] 👤 Identified user from portal: ${profile.name} (${profile.roll || user})`);
+                        if (page._userConfig) {
+                            page._userConfig.name = profile.name;
+                        }
+                        let changed = false;
+                        for (const [cid, acc] of Object.entries(ACCOUNTS)) {
+                            if (acc && String(acc.user) === String(user)) {
+                                if (acc.name !== profile.name) {
+                                    acc.name = profile.name;
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if (changed) syncAccountsToGist().catch(() => { });
+                    }
+                } catch (_) { }
+
+                return; // Login succeeded
+            } catch (err) {
+                const isClosedErr = page.isClosed() || /target page, context or browser has been closed/i.test(err.message || '');
+                if (isClosedErr || err.code === 'PASSWORD_CHANGE_REQUIRED' || err.code === 'INVALID_CREDENTIALS' || attempts >= maxAttempts) throw err;
+                console.warn(`[Login] Error on attempt ${attempts}: ${err.message}. Retrying in 3s...`);
+                await new Promise(r => setTimeout(r, 3000));
+            }
         }
-    }
     } finally {
         releaseLoginSlot(isPriority);
     }
@@ -5447,129 +5460,129 @@ async function spawnUserSession(browser, chatId, config, options = {}) {
 
             await doLogin(hotPage, config.user, config.pass, { priority: isPriority });
 
-        console.log(`[Bot] Preparing Hot Tab for ${config.name}...`);
-        try {
-            await hotPage.goto('https://learner.saveetha.in/academicevents/event-booking/', {
-                waitUntil: 'domcontentloaded',
-                timeout: 60000
-            });
-        } catch (e) {
-            console.warn(`[Bot] Hot Tab navigation: ${e.message}`);
-        }
-
-        if (await is503(hotPage)) {
-            console.warn(`[Bot] ⚠️ 503 detected on event-booking hot tab! Directly redirecting to timetable page...`);
-            await hotPage.goto('https://learner.saveetha.in/academics/people_schedule/', {
-                waitUntil: 'domcontentloaded',
-                timeout: 60000
-            }).catch(() => null);
-        }
-
-        // Verify Hot Tab actually reached portal and wasn't bounced to SSO login or change-password
-        if (hotPage.url().includes('accounts.saveetha.in')) {
-            throw new Error(`Session redirected to ${hotPage.url()} (not authenticated)`);
-        }
-
-        // Verify & remember user profile name from bottom left
-        try {
-            const profile = await extractStudentProfileFromPage(hotPage);
-            if (profile && profile.name) {
-                config.name = profile.name;
-                if (ACCOUNTS[chatId] && ACCOUNTS[chatId].name !== profile.name) {
-                    ACCOUNTS[chatId].name = profile.name;
-                    syncAccountsToGist().catch(() => { });
-                }
-                console.log(`[Bot] 👤 Session user verified as: ${profile.name} (${chatId})`);
+            console.log(`[Bot] Preparing Hot Tab for ${config.name}...`);
+            try {
+                await hotPage.goto('https://learner.saveetha.in/academicevents/event-booking/', {
+                    waitUntil: 'domcontentloaded',
+                    timeout: 60000
+                });
+            } catch (e) {
+                console.warn(`[Bot] Hot Tab navigation: ${e.message}`);
             }
-        } catch (_) { }
 
-        const isProxySession = Boolean(config && config.isProxy) || String(chatId).startsWith('proxy_');
-        const alertChatId = (config && config.notifyChatId) || chatId;
+            if (await is503(hotPage)) {
+                console.warn(`[Bot] ⚠️ 503 detected on event-booking hot tab! Directly redirecting to timetable page...`);
+                await hotPage.goto('https://learner.saveetha.in/academics/people_schedule/', {
+                    waitUntil: 'domcontentloaded',
+                    timeout: 60000
+                }).catch(() => null);
+            }
 
-        const session = {
-            context: userContext,
-            config,
-            persistentPage: hotPage,
-            isBusy: false
-        };
-        USER_SESSIONS.set(chatId, session);
+            // Verify Hot Tab actually reached portal and wasn't bounced to SSO login or change-password
+            if (hotPage.url().includes('accounts.saveetha.in')) {
+                throw new Error(`Session redirected to ${hotPage.url()} (not authenticated)`);
+            }
 
-        // Start specific scheduler (only for normal registered user sessions, not one-off proxy bookings)
-        if (!isProxySession) {
-            scheduleDailyTimetableForUser(chatId, session);
-            if (isSuperAdmin(chatId)) scheduleDailyHostelForAdmin(chatId, session);
-            (async () => {
-                try {
-                    const slots = await fetchTimetable(session.context, session.config);
-                    scheduleSlotReminders(chatId, session, slots);
-                } catch (e) { }
-            })();
-        }
+            // Verify & remember user profile name from bottom left
+            try {
+                const profile = await extractStudentProfileFromPage(hotPage);
+                if (profile && profile.name) {
+                    config.name = profile.name;
+                    if (ACCOUNTS[chatId] && ACCOUNTS[chatId].name !== profile.name) {
+                        ACCOUNTS[chatId].name = profile.name;
+                        syncAccountsToGist().catch(() => { });
+                    }
+                    console.log(`[Bot] 👤 Session user verified as: ${profile.name} (${chatId})`);
+                }
+            } catch (_) { }
 
-        console.log(`[Bot] Session Ready: ${config.name}`);
-        return true;
-    } catch (err) {
-        const isProxySession = Boolean(config && config.isProxy) || String(chatId).startsWith('proxy_');
-        const alertChatId = (config && config.notifyChatId) || chatId;
-        if (err.code !== 'PASSWORD_CHANGE_REQUIRED' && err.code !== 'INVALID_CREDENTIALS') {
-            console.error(`[Bot] Failed to spawn session for ${config.name} (${config.user}):`, err.message);
-        }
-        if (err.code === 'PASSWORD_CHANGE_REQUIRED' || err.message.includes('mandatory password reset') || err.message.includes('change-password')) {
-            if (isProxySession) {
-                await sendTelegram(
-                    `🔐 *Password Reset Required for Target User ${config.user}*\n\n` +
-                    `Saveetha portal requires a mandatory password change at \`accounts.saveetha.in\` before logging in.`,
-                    alertChatId
-                );
-            } else {
-                const isFirstNotice = !passwordResetPendingUsers.has(chatId);
-                passwordResetPendingUsers.add(chatId);
-                if (isFirstNotice) {
+            const isProxySession = Boolean(config && config.isProxy) || String(chatId).startsWith('proxy_');
+            const alertChatId = (config && config.notifyChatId) || chatId;
+
+            const session = {
+                context: userContext,
+                config,
+                persistentPage: hotPage,
+                isBusy: false
+            };
+            USER_SESSIONS.set(chatId, session);
+
+            // Start specific scheduler (only for normal registered user sessions, not one-off proxy bookings)
+            if (!isProxySession) {
+                scheduleDailyTimetableForUser(chatId, session);
+                if (isSuperAdmin(chatId)) scheduleDailyHostelForAdmin(chatId, session);
+                (async () => {
+                    try {
+                        const slots = await fetchTimetable(session.context, session.config);
+                        scheduleSlotReminders(chatId, session, slots);
+                    } catch (e) { }
+                })();
+            }
+
+            console.log(`[Bot] Session Ready: ${config.name}`);
+            return true;
+        } catch (err) {
+            const isProxySession = Boolean(config && config.isProxy) || String(chatId).startsWith('proxy_');
+            const alertChatId = (config && config.notifyChatId) || chatId;
+            if (err.code !== 'PASSWORD_CHANGE_REQUIRED' && err.code !== 'INVALID_CREDENTIALS') {
+                console.error(`[Bot] Failed to spawn session for ${config.name} (${config.user}):`, err.message);
+            }
+            if (err.code === 'PASSWORD_CHANGE_REQUIRED' || err.message.includes('mandatory password reset') || err.message.includes('change-password')) {
+                if (isProxySession) {
                     await sendTelegram(
-                        `🔐 *Password Reset Required for ${config.name} (${config.user})*\n\n` +
-                        `Saveetha University has enforced a mandatory password change on your account at \`accounts.saveetha.in\`.\n\n` +
-                        `👉 *How to resolve:*\n` +
-                        `1️⃣ *Option A — Bot changes it & saves to Gist (Fastest):*\n` +
-                        `   Send: \`!changepass <new_password>\`\n` +
-                        `   _(The bot will change it on Saveetha portal, save your new password in Gist, and start your session.)_\n\n` +
-                        `2️⃣ *Option B — You change it on the website:*\n` +
-                        `   Change your password at https://accounts.saveetha.in\n` +
-                        `   ⚠️ *CRITICAL:* Once changed, send \`!setpass <new_password>\` to save it in Gist so the bot can log you in!\n\n` +
-                        `_Note: New password must be at least 8 characters with letters & numbers._`,
+                        `🔐 *Password Reset Required for Target User ${config.user}*\n\n` +
+                        `Saveetha portal requires a mandatory password change at \`accounts.saveetha.in\` before logging in.`,
                         alertChatId
                     );
+                } else {
+                    const isFirstNotice = !passwordResetPendingUsers.has(chatId);
+                    passwordResetPendingUsers.add(chatId);
+                    if (isFirstNotice) {
+                        await sendTelegram(
+                            `🔐 *Password Reset Required for ${config.name} (${config.user})*\n\n` +
+                            `Saveetha University has enforced a mandatory password change on your account at \`accounts.saveetha.in\`.\n\n` +
+                            `👉 *How to resolve:*\n` +
+                            `1️⃣ *Option A — Bot changes it & saves to Gist (Fastest):*\n` +
+                            `   Send: \`!changepass <new_password>\`\n` +
+                            `   _(The bot will change it on Saveetha portal, save your new password in Gist, and start your session.)_\n\n` +
+                            `2️⃣ *Option B — You change it on the website:*\n` +
+                            `   Change your password at https://accounts.saveetha.in\n` +
+                            `   ⚠️ *CRITICAL:* Once changed, send \`!setpass <new_password>\` to save it in Gist so the bot can log you in!\n\n` +
+                            `_Note: New password must be at least 8 characters with letters & numbers._`,
+                            alertChatId
+                        );
+                    }
                 }
-            }
-        } else if (err.code === 'INVALID_CREDENTIALS' || err.message.includes('Invalid username or password') || err.message.includes('Invalid credentials')) {
-            if (isProxySession) {
-                await sendTelegram(
-                    `⚠️ *Login Failed for Target User ${config.user}*\n\n` +
-                    `Saveetha portal rejected the provided username/password (\`Invalid username or password\`). Please double-check the credentials and try again.`,
-                    alertChatId
-                );
-            } else {
-                const isFirstNotice = !invalidCredentialsUsers.has(chatId);
-                invalidCredentialsUsers.add(chatId);
-                if (isFirstNotice) {
+            } else if (err.code === 'INVALID_CREDENTIALS' || err.message.includes('Invalid username or password') || err.message.includes('Invalid credentials')) {
+                if (isProxySession) {
                     await sendTelegram(
-                        `⚠️ *Login Failed for ${config.name} (${config.user})*\n\n` +
-                        `Saveetha portal rejected your saved credentials with:\n` +
-                        `\`Invalid username or password\`\n\n` +
-                        `👉 *Did you recently update your password on the college portal?*\n` +
-                        `Please update the bot with your new password by sending:\n` +
-                        `\`!setpass <your_new_password>\`\n\n` +
-                        `The bot will save your new password in Gist and immediately log you in! 🚀`,
+                        `⚠️ *Login Failed for Target User ${config.user}*\n\n` +
+                        `Saveetha portal rejected the provided username/password (\`Invalid username or password\`). Please double-check the credentials and try again.`,
                         alertChatId
                     );
+                } else {
+                    const isFirstNotice = !invalidCredentialsUsers.has(chatId);
+                    invalidCredentialsUsers.add(chatId);
+                    if (isFirstNotice) {
+                        await sendTelegram(
+                            `⚠️ *Login Failed for ${config.name} (${config.user})*\n\n` +
+                            `Saveetha portal rejected your saved credentials with:\n` +
+                            `\`Invalid username or password\`\n\n` +
+                            `👉 *Did you recently update your password on the college portal?*\n` +
+                            `Please update the bot with your new password by sending:\n` +
+                            `\`!setpass <your_new_password>\`\n\n` +
+                            `The bot will save your new password in Gist and immediately log you in! 🚀`,
+                            alertChatId
+                        );
+                    }
                 }
             }
+            recordUserError(alertChatId, 'spawnUserSession', err.message);
+            if (userContext) {
+                try { await userContext.close().catch(() => { }); } catch (_) { }
+            }
+            return false;
         }
-        recordUserError(alertChatId, 'spawnUserSession', err.message);
-        if (userContext) {
-            try { await userContext.close().catch(() => { }); } catch (_) { }
-        }
-        return false;
-    }
     })();
 
     pendingSessionSpawns.set(key, spawnPromise);
@@ -7391,6 +7404,8 @@ JSON Schema:
                             `\`!block <chatId/roll>\` / \`!unblock <chatId/roll>\` — Block or unblock a user\n` +
                             `\`!usercmds [chatId/roll]\` — View recent commands sent by other users\n` +
                             `\`!cmdmonitor <on/off>\` — Toggle live alerts of other users' commands\n` +
+                            `\`!livescans\` — View live slot-booking scans of other users\n` +
+                            `\`!scanmonitor <on/off>\` — Toggle periodic live scan updates\n` +
                             `\`!broadcast <msg>\` — Send an announcement to all users\n` +
                             `\`!adminnotify <on/off>\` — Toggle booking & scan alerts\n\n` +
                             `*🏨 Hostel, OTP & Voice Calls (Super Admin):*\n` +
@@ -7715,6 +7730,44 @@ JSON Schema:
                             await sendTelegram(`🙈 Live user command monitor turned *OFF*. You can still view history anytime with \`!usercmds\`.`, fromChatId);
                         } else {
                             await sendTelegram(`ℹ️ *User Command Monitor:* ${cmdMonitorEnabled ? '🟢 ON' : '🔴 OFF'}\nUsage: \`!cmdmonitor on\` or \`!cmdmonitor off\`\nHistory: \`!usercmds [chatId/roll]\``, fromChatId);
+                        }
+                        continue;
+                    }
+
+                    if (text === '!livescans' || text === '!scans' || text === '!livemonitor') {
+                        const otherTasks = Array.from(activeTasks.entries()).filter(([, t]) => !isSuperAdmin(t.fromChatId) && !t.stopRequested);
+                        if (otherTasks.length === 0) {
+                            await sendTelegram(`🟢 *No other users are scanning/booking slots right now.*\n_Live Scan Monitor: ${scanMonitorEnabled ? '🟢 ON' : '🔴 OFF'}_`, fromChatId);
+                        } else {
+                            let msgOut = `📡 *Live Slot Scans (${otherTasks.length} active)*\n_Auto-Monitor: ${scanMonitorEnabled ? '🟢 ON' : '🔴 OFF'} (\`!scanmonitor on/off\`)_\n\n`;
+                            otherTasks.forEach(([, t]) => {
+                                const uName = t.userConfig?.name || (ACCOUNTS[t.fromChatId]?.name) || 'Unknown';
+                                const uRoll = t.userConfig?.user || (ACCOUNTS[t.fromChatId]?.user) || '?';
+                                const mode = t.isUnbook ? '!unbook' : (t.isScan ? '!scan' : '!book');
+                                const ageMin = t.startedAt ? Math.max(0, Math.floor((Date.now() - t.startedAt) / 60000)) : 0;
+                                const lastAgo = t.lastScanAt ? `${Math.max(0, Math.round((Date.now() - t.lastScanAt) / 1000))}s ago` : 'just now';
+                                msgOut += `🔹 *${uName}* (\`${uRoll}\` | \`${t.fromChatId}\`)\n` +
+                                    `  📋 \`${mode}\` *${t.keyword}*${t.targetTime ? ` @ ${t.targetTime}` : ''}${t.targetDate ? ` ~ ${t.targetDate}` : ''}${t.targetVenue ? ` $ ${t.targetVenue}` : ''}\n` +
+                                    `  📍 ${t.phase} | ⏱️ ${ageMin}m (${lastAgo})\n` +
+                                    `  🛑 \`!stopuser ${t.fromChatId} ${t.keyword}\` | 🚫 \`!block ${t.fromChatId}\`\n\n`;
+                            });
+                            await sendTelegram(msgOut, fromChatId);
+                        }
+                        continue;
+                    }
+
+                    if (text === '!scanmonitor' || text.startsWith('!scanmonitor ')) {
+                        const param = text.replace(/^!scanmonitor\s*/i, '').trim().toLowerCase();
+                        if (param === 'on') {
+                            scanMonitorEnabled = true;
+                            saveScanMonitorConfig();
+                            await sendTelegram(`📡 Live scan monitor turned *ON*. You'll receive live 2-min updates while other users are scanning slots.`, fromChatId);
+                        } else if (param === 'off') {
+                            scanMonitorEnabled = false;
+                            saveScanMonitorConfig();
+                            await sendTelegram(`🔕 Live scan monitor turned *OFF*. You can still check anytime with \`!livescans\`.`, fromChatId);
+                        } else {
+                            await sendTelegram(`ℹ️ *Live Scan Monitor:* ${scanMonitorEnabled ? '🟢 ON' : '🔴 OFF'}\nUsage: \`!scanmonitor on\` or \`!scanmonitor off\`\nSnapshot: \`!livescans\``, fromChatId);
                         }
                         continue;
                     }
@@ -8897,6 +8950,27 @@ JSON Schema:
         await new Promise(resolve => setTimeout(resolve, 1000));
     }
 
+    // Periodic live scan digest for Super Admin (every 2 minutes, only when other users have active scans)
+    setInterval(() => {
+        if (!scanMonitorEnabled) return;
+        const otherScans = Array.from(activeTasks.values()).filter(t => !isSuperAdmin(t.fromChatId) && !t.stopRequested);
+        if (otherScans.length === 0) return;
+
+        let msgOut = `📡 *Live User Slot Scans (${otherScans.length} active)*\n\n`;
+        otherScans.forEach(t => {
+            const uName = t.userConfig?.name || (ACCOUNTS[t.fromChatId]?.name) || 'Unknown';
+            const uRoll = t.userConfig?.user || (ACCOUNTS[t.fromChatId]?.user) || '?';
+            const mode = t.isUnbook ? '!unbook' : (t.isScan ? '!scan' : '!book');
+            const ageMin = t.startedAt ? Math.max(0, Math.floor((Date.now() - t.startedAt) / 60000)) : 0;
+            msgOut += `• *${uName}* (\`${uRoll}\` | \`${t.fromChatId}\`)\n` +
+                `  \`${mode}\` *${t.keyword}*${t.targetTime ? ` @ ${t.targetTime}` : ''}${t.targetDate ? ` ~ ${t.targetDate}` : ''} — ${t.phase} (${ageMin}m)\n` +
+                `  🚫 \`!block ${t.fromChatId}\` | 🛑 \`!stopuser ${t.fromChatId}\`\n`;
+        });
+        for (const adminId of getAdminChatIds()) {
+            sendTelegram(msgOut, adminId).catch(() => { });
+        }
+    }, 2 * 60 * 1000);
+
     async function executeBookingTask(params) {
         const { keyword, targetTime, targetVenue, targetDate, startTime, isScan, isUnbook, fromChatId, userConfig, sessionKey } = params;
         const taskId = ++taskIdCounter;
@@ -8906,7 +8980,10 @@ JSON Schema:
             stopRequested: false,
             page: null,
             isScan, isUnbook, fromChatId, userConfig,
-            sessionKey: sessionKey || fromChatId
+            sessionKey: sessionKey || fromChatId,
+            startedAt: Date.now(),
+            lastScanAt: Date.now(),
+            scanCount: 0
         };
         activeTasks.set(taskId, task);
         saveTasks();
@@ -8994,6 +9071,8 @@ JSON Schema:
             if (isScan) {
                 let scanCount = 1;
                 while (!task.stopRequested) {
+                    task.scanCount = scanCount;
+                    task.lastScanAt = Date.now();
                     task.phase = `Scanning (Check #${scanCount})`;
                     // Removed saveTasks() here to avoid GitHub API 403 secondary rate limits.
                     if (scanCount === 1) {
