@@ -3842,7 +3842,7 @@ async function doLogin(page, user, pass, options = {}) {
                     if (attempts < maxAttempts) {
                         const backoffMs = Math.min(3000 + attempts * 2000, 15000) + Math.floor(Math.random() * 1500);
                         console.warn(`[Login] 503 detected (${title}) for ${user} (attempt ${attempts}/${maxAttempts}). Waiting ${(backoffMs / 1000).toFixed(1)}s before retry...`);
-                        await page.waitForTimeout(backoffMs);
+                        await new Promise(r => setTimeout(r, backoffMs));
                         continue;
                     }
                     throw new Error(`Saveetha portal returned 503 (${title}) after ${maxAttempts} login attempts. URL: ${page.url()}`);
@@ -4012,9 +4012,10 @@ async function doLogin(page, user, pass, options = {}) {
 
             return; // Login succeeded
         } catch (err) {
-            if (err.code === 'PASSWORD_CHANGE_REQUIRED' || err.code === 'INVALID_CREDENTIALS' || attempts >= maxAttempts) throw err;
+            const isClosedErr = page.isClosed() || /target page, context or browser has been closed/i.test(err.message || '');
+            if (isClosedErr || err.code === 'PASSWORD_CHANGE_REQUIRED' || err.code === 'INVALID_CREDENTIALS' || attempts >= maxAttempts) throw err;
             console.warn(`[Login] Error on attempt ${attempts}: ${err.message}. Retrying in 3s...`);
-            await page.waitForTimeout(3000);
+            await new Promise(r => setTimeout(r, 3000));
         }
     }
     } finally {
