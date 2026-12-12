@@ -1056,12 +1056,19 @@ async function sendTelegram(text, chatId = CHAT_ID) {
 async function sendTelegramPhoto(photoPath, caption, chatId = CHAT_ID) {
     try {
         const req = await getApiRequest();
-        if (!req) return;
+        if (!req) {
+            if (caption) await sendTelegram(caption, chatId);
+            return;
+        }
+        const safeCaption = caption || '';
+        const isLongCaption = safeCaption.length > 1000;
+        const photoCaption = isLongCaption ? '📸 *Screenshot*' : safeCaption;
+
         const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendPhoto`;
         const res = await req.post(url, {
             multipart: {
                 chat_id: chatId,
-                caption: caption,
+                caption: photoCaption,
                 photo: {
                     name: 'screenshot.png',
                     mimeType: 'image/png',
@@ -1070,13 +1077,21 @@ async function sendTelegramPhoto(photoPath, caption, chatId = CHAT_ID) {
             }
         });
         const data = await res.json();
-        if (!data.ok) console.error('[Telegram] Photo error:', data.description);
-        else console.log('[Telegram] Photo sent.');
+        if (!data.ok) {
+            console.error('[Telegram] Photo error:', data.description);
+            if (safeCaption) await sendTelegram(safeCaption, chatId);
+        } else {
+            console.log('[Telegram] Photo sent.');
+            if (isLongCaption && safeCaption) {
+                await sendTelegram(safeCaption, chatId);
+            }
+        }
     } catch (e) {
         console.error('[Telegram] Failed to send photo:', e.message);
         if (String(e.message).includes('closed') || String(e.message).includes('disposed')) {
             apiRequest = null;
         }
+        if (caption) await sendTelegram(caption, chatId).catch(() => { });
     }
 }
 
@@ -4363,7 +4378,7 @@ async function fetchTimetable(context, config, targetDateInfo = null, wantScreen
         page = await context.newPage();
     } catch (err) {
         console.error(`[Timetable] Failed to open new tab: ${err.message}`);
-        return [];
+        return wantScreenshot ? { slots: [], screenshotPath: null } : [];
     }
     try {
         console.log(`[Timetable] Fetching schedule for ${config.name}${targetDateInfo ? ` (${targetDateInfo.displayDate})` : ''}...`);
@@ -4371,6 +4386,15 @@ async function fetchTimetable(context, config, targetDateInfo = null, wantScreen
             waitUntil: 'domcontentloaded',
             timeout: 60000
         });
+
+        for (let r503 = 0; r503 < 3 && await is503(page); r503++) {
+            console.warn(`[Timetable] 503 on people_schedule for ${config.name} (retry ${r503 + 1}/3)...`);
+            await new Promise(r => setTimeout(r, 2500));
+            await page.goto('https://learner.saveetha.in/academics/people_schedule/', {
+                waitUntil: 'domcontentloaded',
+                timeout: 60000
+            }).catch(() => null);
+        }
 
         // If redirected to login, re-login
         if (page.url().includes('/login')) {
@@ -8225,7 +8249,9 @@ JSON Schema:
                     const targetLabel = targetDateInfo ? `for *${targetDateInfo.displayDate}*` : 'for today';
                     await sendTelegram(`⏳ Fetching your timetable ${targetLabel}, please wait...`, fromChatId);
                     try {
-                        const { slots, screenshotPath } = await fetchTimetable(session.context, session.config, targetDateInfo, true);
+                        const ttResult = await fetchTimetable(session.context, session.config, targetDateInfo, true);
+                        const slots = Array.isArray(ttResult) ? ttResult : (ttResult?.slots || []);
+                        const screenshotPath = Array.isArray(ttResult) ? null : (ttResult?.screenshotPath || null);
                         const msg = formatTimetable(slots, session.config.name, targetDateInfo);
                         if (screenshotPath) {
                             try {
