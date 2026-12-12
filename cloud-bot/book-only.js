@@ -862,7 +862,12 @@ async function initAccounts() {
             const gist = JSON.parse(data);
             if (gist.files && gist.files['saveetha_accounts.json'] && gist.files['saveetha_accounts.json'].content) {
                 const gistAccounts = JSON.parse(gist.files['saveetha_accounts.json'].content);
-                Object.assign(ACCOUNTS, gistAccounts);
+                if (gistAccounts && Object.keys(gistAccounts).length > 0) {
+                    // Treat Gist saveetha_accounts.json as authoritative so !removeuser / pruned accounts don't resurrect from ACCOUNTS_JSON
+                    ACCOUNTS = Object.assign({}, gistAccounts);
+                } else {
+                    Object.assign(ACCOUNTS, gistAccounts);
+                }
                 console.log('[Bot] Loaded Gist accounts:', Object.keys(gistAccounts).length);
             }
             if (gist.files && gist.files['saveetha_blocked.json'] && gist.files['saveetha_blocked.json'].content) {
