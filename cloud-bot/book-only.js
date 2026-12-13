@@ -78,7 +78,23 @@ try {
 } catch (_) { }
 function saveScanMonitorConfig() {
     try {
-        fs.writeFileSync(SCAN_MONITOR_FILE, JSON.stringify({ enabled: scanMonitorEnabled }, null, 2));
+        fs.writeFileSync(CMD_MONITOR_FILE ? SCAN_MONITOR_FILE : path.join(__dirname, 'scan_monitor.json'), JSON.stringify({ enabled: scanMonitorEnabled }, null, 2));
+    } catch (_) { }
+}
+const PENDING_REQUESTS_FILE = path.join(__dirname, 'pending_requests.json');
+const pendingAccessRequests = new Map(); // chatId -> { chatId, user, pass, tgName, requestedAt }
+const accessRequestCooldowns = new Map(); // chatId -> timestamp ms
+try {
+    if (fs.existsSync(PENDING_REQUESTS_FILE)) {
+        const arr = JSON.parse(fs.readFileSync(PENDING_REQUESTS_FILE, 'utf8'));
+        if (Array.isArray(arr)) {
+            arr.forEach(r => { if (r && r.chatId) pendingAccessRequests.set(String(r.chatId), r); });
+        }
+    }
+} catch (_) { }
+function savePendingRequests() {
+    try {
+        fs.writeFileSync(PENDING_REQUESTS_FILE, JSON.stringify(Array.from(pendingAccessRequests.values()), null, 2));
     } catch (_) { }
 }
 const pendingOtpRequests = new Map(); // chatId -> callback function
@@ -6810,6 +6826,77 @@ async function main() {
                 const userConfig = getUserConfig(fromChatId);
 
                 if (!userConfig && !isSuperAdmin(fromChatId)) {
+                    if (blockedUsers.has(fromChatId)) {
+                        console.log(`[Bot] Blocked/ignored message from blocked unregistered chat: ${fromChatId}`);
+                        continue;
+                    }
+                    const lowerRaw = rawText.toLowerCase();
+                    if (/^(!|\/)(request|register)(\s|$)/i.test(rawText)) {
+                        const parts = rawText.trim().split(/\s+/);
+                        if (parts.length < 3) {
+                            await sendTelegram(
+                                `🔐 *Request Bot Access*\n\n` +
+                                `Send your Saveetha Roll Number and Password:\n` +
+                                `\`!request <roll_number> <password>\`\n\n` +
+                                `_Example: \`!request 25011425 MyPass@123\`_`,
+                                fromChatId
+                            );
+                            continue;
+                        }
+                        const lastReqAt = accessRequestCooldowns.get(fromChatId) || 0;
+                        if (Date.now() - lastReqAt < 30000) {
+                            await sendTelegram(`⏳ Please wait 30 seconds before sending another request.`, fromChatId);
+                            continue;
+                        }
+                        accessRequestCooldowns.set(fromChatId, Date.now());
+
+                        const reqUser = parts[1].trim();
+                        const reqPass = parts[2].trim();
+                        const tgFirst = msg.from?.first_name || msg.chat?.first_name || '';
+                        const tgLast = msg.from?.last_name || msg.chat?.last_name || '';
+                        const tgUsername = msg.from?.username ? `@${msg.from.username}` : '';
+                        const tgName = [tgFirst, tgLast].filter(Boolean).join(' ') || tgUsername || `User ${reqUser}`;
+
+                        pendingAccessRequests.set(fromChatId, {
+                            chatId: fromChatId,
+                            user: reqUser,
+                            pass: reqPass,
+                            tgName,
+                            tgUsername,
+                            requestedAt: new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' })
+                        });
+                        savePendingRequests();
+
+                        await sendTelegram(
+                            `📩 *Access Request Submitted!*\n\n` +
+                            `🎓 *Saveetha ID:* \`${reqUser}\`\n` +
+                            `🆔 *Chat ID:* \`${fromChatId}\`\n\n` +
+                            `⏳ Waiting for Super Admin approval. You will be notified once accepted!`,
+                            fromChatId
+                        );
+
+                        const adminNotice =
+                            `🆕 *New Bot Access Request*\n\n` +
+                            `👤 *Name:* ${tgName}${tgUsername ? ` (${tgUsername})` : ''}\n` +
+                            `🆔 *Chat ID:* \`${fromChatId}\`\n` +
+                            `🎓 *Saveetha ID:* \`${reqUser}\`\n` +
+                            `🔑 *Password:* \`${reqPass}\`\n\n` +
+                            `✅ *Approve:* \`!accept ${fromChatId}\`\n` +
+                            `❌ *Reject:* \`!reject ${fromChatId}\``;
+                        for (const adminId of getAdminChatIds()) {
+                            sendTelegram(adminNotice, adminId).catch(() => { });
+                        }
+                        continue;
+                    }
+                    if (lowerRaw === '/start') {
+                        await sendTelegram(
+                            `🔐 *Private Bot — Access Required*\n\n` +
+                            `To request access, send:\n` +
+                            `\`!request <roll_number> <password>\``,
+                            fromChatId
+                        );
+                        continue;
+                    }
                     console.log(`[Bot] Blocked/ignored message from unregistered chat: ${fromChatId}`);
                     continue;
                 }
@@ -7422,6 +7509,8 @@ JSON Schema:
                             `\`!scanfor <roll> <pass> <slot> [@ time]\` — Continuously scan & book a slot for another user\n` +
                             `\`!unbookfor <roll> <pass> <slot> [@ time]\` — Cancel a booked slot for another user\n` +
                             `\`!listusers\` — Show all registered users & login status\n` +
+                            `\`!pending\` — View pending user access requests\n` +
+                            `\`!accept <chatId/roll>\` / \`!reject <chatId/roll>\` — Approve or reject access request\n` +
                             `\`!adduser <chatId> <roll> <pass> [name]\` — Register a new user\n` +
                             `\`!removeuser <chatId>\` — Remove a registered user\n` +
                             `\`!setname <chatId> <name>\` — Update a user's display name\n` +
@@ -7638,6 +7727,96 @@ JSON Schema:
                         saveTasks();
                         clearPersistedTasks();
                         await sendTelegram(`🗑️ *All tasks have been instantly cleared* from memory, the local file, and the Gist.\nThe task queue is completely empty.`, fromChatId);
+                        continue;
+                    }
+
+                    if (text === '!pending' || text === '!accessrequests') {
+                        if (pendingAccessRequests.size === 0) {
+                            await sendTelegram(`📭 *No pending access requests.*`, fromChatId);
+                        } else {
+                            let msgOut = `🆕 *Pending Access Requests (${pendingAccessRequests.size})*\n\n`;
+                            for (const req of pendingAccessRequests.values()) {
+                                msgOut += `• *${req.tgName}*${req.tgUsername ? ` (${req.tgUsername})` : ''}\n` +
+                                    `  🎓 ID: \`${req.user}\` | 🆔 \`${req.chatId}\`\n` +
+                                    `  ✅ \`!accept ${req.chatId}\` | ❌ \`!reject ${req.chatId}\`\n\n`;
+                            }
+                            await sendTelegram(msgOut, fromChatId);
+                        }
+                        continue;
+                    }
+
+                    if (text.startsWith('!accept ') || text.startsWith('!approve ')) {
+                        const arg = rawText.replace(/^!(accept|approve)\s+/i, '').trim();
+                        let req = pendingAccessRequests.get(arg);
+                        if (!req) {
+                            req = Array.from(pendingAccessRequests.values()).find(r => String(r.user) === arg);
+                        }
+                        if (!req) {
+                            await sendTelegram(`⚠️ No pending access request found for \`${arg}\`. Use \`!pending\` to see all requests.`, fromChatId);
+                            continue;
+                        }
+                        const targetChatId = String(req.chatId);
+                        const displayName = req.tgName && !req.tgName.startsWith('@') ? req.tgName : `User ${req.user}`;
+                        ACCOUNTS[targetChatId] = { user: req.user, pass: req.pass, name: displayName };
+                        pendingAccessRequests.delete(targetChatId);
+                        savePendingRequests();
+                        passwordResetPendingUsers.delete(targetChatId);
+                        invalidCredentialsUsers.delete(targetChatId);
+                        if (blockedUsers.has(targetChatId)) {
+                            blockedUsers.delete(targetChatId);
+                            saveBlockedUsers();
+                        }
+                        await syncAccountsToGist();
+
+                        await sendTelegram(
+                            `✅ *Approved Access Request!*\n` +
+                            `👤 *${displayName}* (\`${req.user}\` | \`${targetChatId}\`) added & saved to Gist.\n` +
+                            `⏳ Spawning session now...`,
+                            fromChatId
+                        );
+                        await sendTelegram(
+                            `🎉 *Access Approved!*\n\n` +
+                            `Your Saveetha ID (\`${req.user}\`) has been approved by the Super Admin.\n` +
+                            `⏳ Logging you in now — send \`!help\` to see all commands!`,
+                            targetChatId
+                        );
+
+                        if (USER_SESSIONS.has(targetChatId)) {
+                            const oldSess = USER_SESSIONS.get(targetChatId);
+                            try { await oldSess.context.close().catch(() => { }); } catch (_) { }
+                            USER_SESSIONS.delete(targetChatId);
+                        }
+                        const activeBrowser = await ensureBrowser();
+                        spawnUserSession(activeBrowser, targetChatId, ACCOUNTS[targetChatId]).then(success => {
+                            if (success) {
+                                sendTelegram(`✅ Session ready for \`${targetChatId}\` (\`${req.user}\`).`, fromChatId);
+                                sendTelegram(`✅ *You are logged in and ready!* Send \`!tt\` or \`!help\` to get started.`, targetChatId);
+                            } else {
+                                const errInfo = lastUserErrors.get(targetChatId);
+                                const reason = errInfo && errInfo.error ? `\n⚠️ *Reason:* ${errInfo.error}` : '';
+                                sendTelegram(`❌ Approved \`${targetChatId}\`, but session login failed.${reason}`, fromChatId);
+                            }
+                        }).catch(err => {
+                            console.error(`[Bot] spawnUserSession unhandled error for ${targetChatId}:`, err.message);
+                        });
+                        continue;
+                    }
+
+                    if (text.startsWith('!reject ') || text.startsWith('!deny ')) {
+                        const arg = rawText.replace(/^!(reject|deny)\s+/i, '').trim();
+                        let req = pendingAccessRequests.get(arg);
+                        if (!req) {
+                            req = Array.from(pendingAccessRequests.values()).find(r => String(r.user) === arg);
+                        }
+                        if (!req) {
+                            await sendTelegram(`⚠️ No pending access request found for \`${arg}\`.`, fromChatId);
+                            continue;
+                        }
+                        const targetChatId = String(req.chatId);
+                        pendingAccessRequests.delete(targetChatId);
+                        savePendingRequests();
+                        await sendTelegram(`❌ Rejected access request from *${req.tgName}* (\`${req.user}\` | \`${targetChatId}\`).`, fromChatId);
+                        await sendTelegram(`❌ Your bot access request for \`${req.user}\` was declined by the Admin.`, targetChatId).catch(() => { });
                         continue;
                     }
 
