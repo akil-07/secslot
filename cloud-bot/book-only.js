@@ -6905,11 +6905,14 @@ async function main() {
                         }
                         continue;
                     }
-                    if (lowerRaw === '/start') {
+                    if (lowerRaw === '/start' || lowerRaw.startsWith('/start ') || lowerRaw === 'start' || lowerRaw === '!start') {
                         await sendTelegram(
-                            `🔐 *Private Bot — Access Required*\n\n` +
-                            `To request access, send:\n` +
-                            `\`!request <roll_number> <password>\``,
+                            `🔐 *Welcome to Saveetha AI Copilot — Access Required*\n\n` +
+                            `To request access from the Admin, send your Saveetha Roll Number and Password in this format:\n` +
+                            `\`!request <roll_number> <password>\`\n\n` +
+                            `📌 *Example:*\n` +
+                            `\`!request 25011425 MyPass@123\`\n\n` +
+                            `⏳ Once the Super Admin accepts your request, you will be notified automatically.`,
                             fromChatId
                         );
                         continue;
