@@ -1031,8 +1031,25 @@ async function fetchGistCommands() {
 // ─── Telegram Helpers ────────────────────────────────────────────────────────
 
 async function sendTelegram(text, chatId = CHAT_ID) {
+    const str = String(text || '');
+    if (str.length > 3900) {
+        const chunks = [];
+        let remaining = str;
+        while (remaining.length > 3900) {
+            let cut = remaining.lastIndexOf('\n', 3900);
+            if (cut < 1000) cut = 3900;
+            chunks.push(remaining.slice(0, cut));
+            remaining = remaining.slice(cut).replace(/^\n+/, '');
+        }
+        if (remaining) chunks.push(remaining);
+        for (const chunk of chunks) {
+            await sendTelegram(chunk, chatId);
+        }
+        return;
+    }
+
     const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
-    const payload = { chat_id: chatId, text, parse_mode: 'Markdown' };
+    const payload = { chat_id: chatId, text: str, parse_mode: 'Markdown' };
     try {
         const req = await getApiRequest();
         if (req) {
