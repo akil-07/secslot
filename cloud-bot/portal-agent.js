@@ -1032,26 +1032,39 @@ async function draftLeaveApplication(session, leaveData, chatId, sendTelegram, s
 
             const workflowSelect = page.locator('#id_approval_workflow, select[name="approval_workflow"]').first();
             if (await workflowSelect.isVisible()) {
-                const availableWorkflows = (await workflowSelect.locator('option').allTextContents()).map(o => o.trim());
+                const optionEntries = await workflowSelect.evaluate((sel) =>
+                    Array.from(sel.options).map(o => ({ value: o.value, label: (o.textContent || '').trim() }))
+                );
+                const availableWorkflows = optionEntries.map(o => o.label);
                 console.log('[PortalAgent] Available Approval Workflows:', availableWorkflows);
 
-                const matched = availableWorkflows.find(w => w.toLowerCase() === targetWorkflow.toLowerCase()) || targetWorkflow;
-                console.log(`[PortalAgent] Selecting Approval Workflow: ${matched}`);
-                await workflowSelect.selectOption({ label: matched }).catch(async () => {
-                    await workflowSelect.selectOption({ value: matched }).catch(() => { });
-                });
-                assignedWorkflow = matched;
-                await page.waitForTimeout(800);
+                const norm = s => s.toLowerCase().replace(/[\s\-_]+/g, '');
+                const matchedOpt =
+                    optionEntries.find(o => o.label.toLowerCase() === targetWorkflow.toLowerCase()) ||
+                    optionEntries.find(o => norm(o.label) === norm(targetWorkflow)) ||
+                    optionEntries.find(o => norm(o.label).includes(norm(targetWorkflow)));
 
-                // Click "Save Workflow" button on Approval Flow tab
+                if (matchedOpt && matchedOpt.value) {
+                    console.log(`[PortalAgent] Selecting Approval Workflow: ${matchedOpt.label} (value=${matchedOpt.value})`);
+                    await workflowSelect.selectOption(matchedOpt.value).catch(() => { });
+                    await workflowSelect.evaluate((el) => {
+                        el.dispatchEvent(new Event('change', { bubbles: true }));
+                    }).catch(() => { });
+                    assignedWorkflow = matchedOpt.label;
+                    await page.waitForTimeout(800);
+                }
+
+                // Click "Save Workflow" button on Approval Flow tab only if visible AND enabled
                 const saveWorkflowBtn = page.locator('button[type="submit"][value="select_workflow"], button:has-text("Save Workflow")').first();
-                if (await saveWorkflowBtn.isVisible()) {
+                if (await saveWorkflowBtn.isVisible() && await saveWorkflowBtn.isEnabled()) {
                     console.log('[PortalAgent] Clicking "Save Workflow" button...');
                     await Promise.all([
                         page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => null),
                         saveWorkflowBtn.click()
                     ]);
                     await page.waitForTimeout(1500);
+                } else {
+                    console.log('[PortalAgent] "Save Workflow" button is disabled or hidden (already assigned/locked). Continuing...');
                 }
             }
 
