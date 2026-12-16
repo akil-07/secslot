@@ -6700,6 +6700,8 @@ async function main() {
     function saveTasks() {
         const tasksArr = [];
         activeTasks.forEach((task, id) => {
+            const isProxy = Boolean(task.userConfig && task.userConfig.isProxy) ||
+                (task.sessionKey && String(task.sessionKey).startsWith('proxy_'));
             tasksArr.push({
                 id,
                 keyword: task.keyword,
@@ -6711,6 +6713,14 @@ async function main() {
                 isScan: task.isScan,
                 isUnbook: task.isUnbook,
                 fromChatId: task.fromChatId,
+                sessionKey: task.sessionKey || task.fromChatId,
+                proxyUserConfig: isProxy && task.userConfig ? {
+                    user: task.userConfig.user,
+                    pass: task.userConfig.pass,
+                    name: task.userConfig.name,
+                    isProxy: true,
+                    notifyChatId: task.userConfig.notifyChatId || task.fromChatId
+                } : null,
                 timerFinished: task.timerFinished
             });
         });
@@ -6737,13 +6747,19 @@ async function main() {
             let resumedCount = 0;
             for (const t of loaded) {
                 if (t.stopRequested || t.phase === 'Cancelling slot') continue; // Skip finished/unbook ones
-                const userConf = getUserConfig(t.fromChatId);
+                if (t.sessionKey && String(t.sessionKey).startsWith('proxy_') && !t.proxyUserConfig) {
+                    console.warn(`[Bot] Skipping legacy proxy task ${t.id} without saved proxyUserConfig to protect admin account.`);
+                    continue;
+                }
+                const isProxyTask = Boolean(t.proxyUserConfig && t.proxyUserConfig.user && t.proxyUserConfig.pass);
+                const userConf = isProxyTask ? t.proxyUserConfig : getUserConfig(t.fromChatId);
                 if (!userConf || blockedUsers.has(String(t.fromChatId))) continue;
                 const taskObj = {
                     ...t,
                     phase: 'Resuming from restart...',
                     stopRequested: false,
                     page: null,
+                    sessionKey: isProxyTask ? (t.sessionKey || `proxy_${userConf.user}`) : (t.sessionKey || t.fromChatId),
                     userConfig: userConf
                 };
                 activeTasks.set(t.id, taskObj);
@@ -6789,13 +6805,16 @@ async function main() {
             for (let t of data.tasks) {
                 if (!activeTasks.has(t.id)) {
                     if (t.stopRequested || t.phase === 'Cancelling slot') continue;
-                    const userConf = getUserConfig(t.fromChatId);
+                    if (t.sessionKey && String(t.sessionKey).startsWith('proxy_') && !t.proxyUserConfig) continue;
+                    const isProxyTask = Boolean(t.proxyUserConfig && t.proxyUserConfig.user && t.proxyUserConfig.pass);
+                    const userConf = isProxyTask ? t.proxyUserConfig : getUserConfig(t.fromChatId);
                     if (!userConf || blockedUsers.has(String(t.fromChatId))) continue;
                     const taskObj = {
                         ...t,
                         phase: 'Picked up from database',
                         stopRequested: false,
                         page: null,
+                        sessionKey: isProxyTask ? (t.sessionKey || `proxy_${userConf.user}`) : (t.sessionKey || t.fromChatId),
                         userConfig: userConf
                     };
                     activeTasks.set(t.id, taskObj);
@@ -6905,14 +6924,11 @@ async function main() {
                         }
                         continue;
                     }
-                    if (lowerRaw === '/start' || lowerRaw.startsWith('/start ') || lowerRaw === 'start' || lowerRaw === '!start') {
+                    if (lowerRaw === '/start') {
                         await sendTelegram(
-                            `🔐 *Welcome to Saveetha AI Copilot — Access Required*\n\n` +
-                            `To request access from the Admin, send your Saveetha Roll Number and Password in this format:\n` +
-                            `\`!request <roll_number> <password>\`\n\n` +
-                            `📌 *Example:*\n` +
-                            `\`!request 25011425 MyPass@123\`\n\n` +
-                            `⏳ Once the Super Admin accepts your request, you will be notified automatically.`,
+                            `🔐 *Private Bot — Access Required*\n\n` +
+                            `To request access, send:\n` +
+                            `\`!request <roll_number> <password>\``,
                             fromChatId
                         );
                         continue;
