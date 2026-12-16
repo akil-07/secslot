@@ -398,7 +398,7 @@ function formatShortDate(dateObj) {
 /**
  * Formulate official Saveetha Engineering College letter matching the exact college format
  */
-function buildOfficialLeaveLetter({ leaveType, rawReason, fromDate, toDate, studentName, department }) {
+function buildOfficialLeaveLetter({ leaveType, rawReason, fromDate, toDate, studentName, studentRoll, department }) {
     const fromOrd = formatOrdinalDate(fromDate);
     const toOrd = formatOrdinalDate(toDate);
     const datePhrase = fromOrd === toOrd ? `on ${fromOrd}` : `from ${fromOrd} to ${toOrd}`;
@@ -437,10 +437,12 @@ function buildOfficialLeaveLetter({ leaveType, rawReason, fromDate, toDate, stud
         formattedName = 'Akil S.';
     }
     const deptLine = department || 'B.Tech – Information Technology';
+    const rollLine = studentRoll ? `\nReg. No: ${studentRoll}` : '';
+    const fromBlock = `From\n${formattedName}${rollLine}\n${deptLine}\nSaveetha Engineering College\nChennai`;
 
     return {
         subject: subjectLine,
-        letterText: `To\n${toRecipient}\n\nSubject: ${subjectLine}\n\nRespected Sir,\n\n${p1}\n\n${p2}\n\n${p3}\n\nThank you.\n\nYours obediently,\n${formattedName}\n${deptLine}\nSaveetha Engineering College\nDate: ${todayShort}`
+        letterText: `${fromBlock}\n\nTo\n${toRecipient}\n\nSubject: ${subjectLine}\n\nRespected Sir,\n\n${p1}\n\n${p2}\n\n${p3}\n\nThank you.\n\nYours obediently,\n${formattedName}\n${deptLine}\nSaveetha Engineering College\nDate: ${todayShort}`
     };
 }
 
@@ -903,6 +905,7 @@ async function draftLeaveApplication(session, leaveData, chatId, sendTelegram, s
             fromDate: targetDate,
             toDate: targetDateTo,
             studentName,
+            studentRoll: session.config ? session.config.user : '',
             department
         });
         const letterBody = officialDoc.letterText;
